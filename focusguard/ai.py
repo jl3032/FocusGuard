@@ -685,14 +685,22 @@ documentation, online courses, practice exercises and quizzes for school subject
 - lectures, courses, lessons, tutorials and how-tos (coding, languages, music, art, cooking, \
 sport technique, school subjects, exam prep);
 - talks and interviews with experts (TED, TEDx, podcasts about ideas), news and current affairs;
+- practising an instrument or singing: piano accompaniments, backing tracks, play-alongs, \
+minus-one / karaoke tracks for practice, metronomes and drones, slowed-down practice versions, \
+sheet music or score videos, scales and exercises, exam or competition pieces (ABRSM, Suzuki, \
+etudes, concertos, sonatas), and recordings of a piece being studied (classical performances);
 - educational channels such as Kurzgesagt, Veritasium, 3Blue1Brown, Crash Course, Khan Academy, \
 SciShow, Vsauce, Mark Rober, TED-Ed, Numberphile, Computerphile, Smarter Every Day, \
 Real Engineering, Wendover, Tom Scott, Physics Girl, MinutePhysics, Fireship, freeCodeCamp.
 "entertainment" means content only for fun: games and browser games, gaming videos, news and \
 let's-plays, streams, pranks, challenges, reaction videos, memes, funny posts and compilations, \
-vlogs, celebrity or influencer drama, sports highlights and gossip, music videos, TV shows and \
-films, fan sites, social feeds or Shorts/Reels scrolled for fun, shopping for fun, quizzes \
+vlogs, celebrity or influencer drama, sports highlights and gossip, pop music videos and songs \
+played for fun (but never practice material for an instrument, see above), TV shows and films, fan sites, Shorts/Reels/TikTok clips scrolled for fun, shopping for fun, quizzes \
 like "which character are you".
+Using social media for the user's own account is "work", not entertainment: a home feed or \
+timeline ("Home / X", the LinkedIn feed), writing or replying to posts, notifications, \
+messages, a profile, followers or analytics. Only a single opened post or video that is \
+clearly just for fun is entertainment.
 When a title could be either, or you can't tell, answer "unclear" (that is not blocked)."""
 
 DISTRACTION_SYSTEM = """You help FocusGuard, a focus tool the user installed on their own Mac. \
@@ -791,19 +799,25 @@ navigation (home page, search results, a list of links or videos to pick from), 
 entertainment.
 {extra}
 entertainment = content just for fun: a game being played, a gaming, prank or reaction video, \
-memes, a social feed, sports or celebrity gossip, TV or films. A game is entertainment even \
+memes, sports or celebrity gossip, TV or films. A game is entertainment even \
 on a school-looking site, unless it's clearly an educational exercise (a maths drill, typing \
 practice). Lessons, lectures, documents, articles, exercises and educational videos are \
-learning or work. If you can't tell, answer unclear.
+learning or work. A social media home feed, timeline, notifications, messages or a post \
+being written is work or navigation (the site picks what shows up in a feed, not the user), \
+never entertainment. So is music practice material (a piano accompaniment or backing track, \
+sheet music, a metronome, a classical performance). If you can't tell, answer unclear.
 "reason": one short sentence to the user."""
 
 SCREEN_VERIFY = """You double-check FocusGuard, a focus tool the user installed on their own \
 Mac. A first check looked at this screenshot and said it shows entertainment, which blocks the \
 page. Look again carefully, at the web page only: a desktop wallpaper, background picture or \
 other window around it doesn't count. Keep "entertainment" only if the page clearly shows content just \
-for fun (a game being played, a gaming or prank video, memes, a social feed). Pick another \
-category if it shows schoolwork, documents, reading, a lesson or lecture, an educational \
-exercise, a list of results to pick from ("navigation"), or you can't tell ("unclear").
+for fun (a game being played, a gaming or prank video, a single meme opened to look at). A \
+social media feed or timeline, notifications, messages or a post being written are never \
+entertainment: the site picks what shows up there, not the user. Pick another category if it shows schoolwork, documents, reading, a lesson or lecture, an educational \
+exercise, a list of results to pick from ("navigation"), or you can't tell ("unclear"). Music \
+practice material (an accompaniment or backing track, sheet music, a metronome, a classical \
+performance of a piece) is learning.
 {extra}
 First write "topic": what you see, then "category", then "reason": one short sentence."""
 

@@ -42,6 +42,7 @@ AGENT_PLIST = Path("/Library/LaunchAgents") / f"{AGENT_LABEL}.plist"
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 DINNER_MINUTES = 30      # one dinner break a day, nothing blocked
+FREE_MINUTES = 20        # free time a day: nothing blocked, switched on and off as he likes
 TASK_MAX_MINUTES = 120   # a task period: up to 2 links are never blocked
 TASK_MAX_LINKS = 2
 
@@ -94,6 +95,10 @@ DEFAULT_STATE = {
     "dinner_day": "",      # date the day's dinner break was used
     "dinner_until": 0,
     "task": None,          # {"purpose", "links": [...], "started", "until"}
+    "free_day": "",        # date the free-time minutes below belong to
+    "free_used": 0,        # seconds of free time used that day (not counting a running one)
+    "free_since": 0,       # when the running free time started (0: it's off)
+    "free_until": 0,       # when the running free time runs out
 }
 
 
@@ -135,7 +140,21 @@ def _prune(st: dict) -> dict:
         st["task"] = None
     if st["usage"].get("day") != today():
         st["usage"] = {"day": today(), "seconds": {}}
+    if st.get("free_until") and st["free_until"] <= now:   # ran out by itself
+        st["free_used"] = st.get("free_used", 0) + st["free_until"] - st.get("free_since", 0)
+        st["free_since"] = st["free_until"] = 0
+    if st.get("free_day") != today() and not st.get("free_until"):
+        st.update(free_day=today(), free_used=0)
     return st
+
+
+def free_left(st: dict, now: float = None) -> float:
+    """Seconds of today's free time left (counting down while it's on)."""
+    now = now or time.time()
+    used = st.get("free_used", 0) if st.get("free_day") == today() else 0
+    if st.get("free_until", 0) > now:
+        used += now - st.get("free_since", now)
+    return max(0.0, FREE_MINUTES * 60 - used)
 
 
 # Reads need no lock (writes are atomic renames), so the GUI and the user-session
@@ -189,7 +208,7 @@ def clock_in_at(cfg: dict, when: float = None) -> float:
 def mode(cfg: dict, st: dict, now: float = None) -> dict:
     """Which rules apply right now:
     paused (admin pause) / school (before clock-in: nothing blocked, AI off) /
-    dinner (30-min break: nothing blocked) / home (the normal blocking, maybe with a task)."""
+    dinner (30-min break: nothing blocked) / free (free time: nothing blocked) / home (the normal blocking, maybe with a task)."""
     now = now or time.time()
     if st.get("paused_until", 0) > now:
         return {"name": "paused", "until": st["paused_until"]}
@@ -198,6 +217,8 @@ def mode(cfg: dict, st: dict, now: float = None) -> dict:
         return {"name": "school", "until": start}
     if st.get("dinner_until", 0) > now:
         return {"name": "dinner", "until": st["dinner_until"]}
+    if st.get("free_until", 0) > now:
+        return {"name": "free", "until": st["free_until"]}
     task = st.get("task")
     return {"name": "home", "until": 0, "task": task if task and task["until"] > now else None}
 

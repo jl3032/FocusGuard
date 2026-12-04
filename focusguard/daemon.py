@@ -14,8 +14,9 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 
 from . import ai
-from .common import (app_key, find_item, host_of, limited_items, load_config, load_state, log,
-                     match_site, mode, seconds_left, task_allows, update_state, usage_key)
+from .common import (app_key, find_item, free_left, host_of, limited_items, load_config,
+                     load_state, log, match_site, mode, seconds_left, task_allows, update_state,
+                     usage_key)
 from .macos import (BROWSERS, UNMONITORABLE_BROWSERS, FrontApp, always_allowed,
                     block_page_url, hardware, is_system_process)
 
@@ -27,7 +28,7 @@ NOTIFY_COOLDOWN = 20
 # How often the AI looks at the screen while a page stays open (a page can turn into a game
 # without its address or title changing). Looking at a picture is slow on Intel Macs.
 SCREEN_EVERY_APPLE, SCREEN_EVERY_INTEL = 90, 180
-BLOCK_NOW_SECONDS = 120   # a verdict still blocks the user's current tab on that site this long
+BLOCK_NOW_SECONDS = 120   # a verdict still blocks the judged tab (if still on that site) this long
 MAX_TICK_CREDIT = 5    # seconds counted per tick at most (ignores sleep/wake gaps)
 WARN_AT = (300, 60)    # warn when this many seconds of a daily allowance are left
 PYTHON_NAMES = {"Python", "python3", "python", "Python Launcher"}
@@ -46,7 +47,7 @@ class Daemon:
         self.host_since = 0.0
         self.page = ("", "", 0)             # (url, title, checks seen in a row)
         self.strikes = defaultdict(list)    # site -> times a page on it was judged distracting
-        self.block_now = {}                 # host -> (reason, ts): block the current tab there
+        self.tab_hits = {}                  # (app, window, tab) -> (host, reason, ts): block that tab
         self.samples = defaultdict(lambda: deque(maxlen=12))  # grant id -> activity
         self.last_check = {}                # grant id -> ts
         self.last_notify = {}
@@ -69,6 +70,7 @@ class Daemon:
         "tab_denied": bool, "title": str, "no_agent": bool}. Returns actions to carry out."""
         self.actions = []
         self.task = None
+        self.ref = None      # (app, window id, tab id) of the selected tab being handled
         self.obs, self.want_screen = obs, False
         try:
             self._tick(obs)
@@ -87,9 +89,11 @@ class Daemon:
         m = mode(cfg, st, now)
         self.announce(m)
         if m["name"] != "home":
-            return   # school / dinner / paused: nothing blocked, no AI, limited time not counted
+            return   # school / dinner / free time / paused: nothing blocked, no AI, limited time not counted
         self.collect_ai_results(cfg)
         self.task = m["task"]
+        if obs.get("tabs") is not None:
+            self.check_other_tabs(obs, cfg, st)
 
         if not obs.get("app"):
             return
@@ -140,12 +144,17 @@ class Daemon:
         if before is None:
             return                 # just started: nothing changed
         until = time.strftime("%H:%M", time.localtime(m.get("until") or 0))
+        left = round(free_left(load_state()) / 60)
         msg = {"home": {"school": "Clocked in. Home rules are on.",
                         "dinner": "Dinner break is over. Home rules are back on.",
+                        "free": f"Free time is off. Blocking is back on ({left} min of free "
+                                "time left today).",
                         "paused": "The pause is over. Blocking is back on."}.get(
                             before, "Home rules are on."),
                "school": f"School time: nothing is blocked until {until}.",
                "dinner": f"Dinner break: nothing is blocked until {until}.",
+               "free": f"Free time: nothing is blocked until {until}. Pause it in FocusGuard "
+                       "to save the rest for later.",
                "paused": f"Blocking is paused until {until}."}[m["name"]]
         self.notify("FocusGuard", msg)
         log(f"rules: {before} -> {m['name']}")
@@ -205,6 +214,8 @@ class Daemon:
         host = host_of(url)
         if not host or host in ("localhost", "127.0.0.1"):
             return
+        ref = obs.get("tab_ref")
+        self.ref = (app, str(ref[0]), str(ref[1])) if isinstance(ref, list) and len(ref) == 2 else None
 
         if task_allows(self.task, url):
             return   # one of the task period's links: never blocked or judged
@@ -241,12 +252,11 @@ class Daemon:
         On limited sites the AI judges by what the site is for. Returns True if blocked."""
         # A verdict for a page the user has already scrolled past (Shorts, Reels, TikTok
         # change page every few seconds): block whatever they're on now on that site.
-        hit = self.block_now.pop(host, None)
-        if hit and time.time() - hit[1] < BLOCK_NOW_SECONDS:
-            self.block_site(app, host, f"This looks distracting: {hit[0]} Another distracting "
-                                       "page here will block the whole site for a while.")
+        if self.tab_hit(app, host, self.ref):
             return True
         key = (url[:400], title[:200])
+        if never_judged(url):
+            return False   # their own tools, or their social account's feed/inbox/composer
         if is_navigation_page(url):
             # Home and search pages: the title says little, so don't judge it. But a site's
             # front page can itself be a game, so still look at the screen.
@@ -280,7 +290,7 @@ class Daemon:
                                allowed_domain if limited else "", quick=feed)
         self.pending[("distraction", key)] = ("distraction",
                                               {"domain": allowed_domain, "key": key, "host": host,
-                                               "title": title},
+                                               "title": title, "app": app, "ref": self.ref},
                                               fut)
         return False
 
@@ -300,7 +310,82 @@ class Daemon:
             self.screen_seen = {key: time.time()}
         fut = self.pool.submit(timed, ai.check_screen, shot, url, title, domain if limited else "")
         self.pending[("screen", key)] = ("screen", {"domain": domain, "key": key, "host": host,
-                                                    "title": title}, fut)
+                                                    "title": title, "ref": self.ref}, fut)
+
+    def tab_hit(self, app, host, ref) -> bool:
+        """A verdict came in for a page this tab showed a moment ago (Shorts and Reels change
+        page every few seconds): block what the tab shows now if it's still on that site."""
+        hit = self.tab_hits.get(ref) if ref else None
+        if not hit:
+            return False
+        if time.time() - hit[2] >= BLOCK_NOW_SECONDS or hit[0] != host:
+            self.tab_hits.pop(ref, None)
+            return False
+        self.tab_hits.pop(ref, None)
+        self.block_site(app, host, f"This looks distracting: {hit[1]} Another distracting "
+                                   "page here will block the whole site for a while.", ref)
+        return True
+
+    def check_other_tabs(self, obs: dict, cfg: dict, st: dict):
+        """Tabs that aren't selected, in every window of every open browser: a video can
+        keep playing in one while the user has another selected. Each is checked against
+        the same rules, and blocked where it is, not in the tab the user is looking at."""
+        front = (obs.get("app") or {}).get("name")
+        fref = obs.get("tab_ref")
+        selected = (front, str(fref[0]), str(fref[1])) if isinstance(fref, list) and len(fref) == 2 else None
+        seen = set()
+        for t in obs["tabs"][:300]:
+            if not (isinstance(t, list) and len(t) == 5):
+                continue
+            app, win, tab, url, title = (str(x) for x in t)
+            ref = (app, win, tab)
+            seen.add(ref)
+            if ref == selected or app not in BROWSERS:
+                continue   # the selected tab is handled by the usual check
+            self.ref = ref
+            try:
+                self.check_other_tab(app, ref, url, title, cfg, st)
+            finally:
+                self.ref = None
+        self.tab_hits = {r: h for r, h in self.tab_hits.items() if r in seen or r == selected}
+
+    def check_other_tab(self, app, ref, url, title, cfg, st):
+        host = host_of(url)
+        if not host or host in ("localhost", "127.0.0.1") or task_allows(self.task, url):
+            return
+        penalty = find_item(st["penalties"], "site", host)
+        grant = find_item(st["grants"], "site", host)
+        if penalty and not (grant and grant["granted_at"] > penalty.get("at", 0)):
+            until = time.strftime("%H:%M", time.localtime(penalty["until"]))
+            self.block_site(app, host, f"Distracting use — blocked until {until}. {penalty['reason']}")
+            return
+        if grant:
+            return   # watched while it's the selected tab
+        allowed_domain = match_site(host, cfg["allowed_sites"])
+        limited = None if allowed_domain else find_item(limited_items(cfg), "site", host)
+        if not allowed_domain and not limited:
+            self.block_site(app, host, "Not on your allowed list. Open FocusGuard and tell it "
+                                       "why you need this.")
+            return
+        if limited and seconds_left(limited, st) <= 0:
+            self.block_site(app, host, "Today's time on this site is used up. It unblocks at midnight.")
+            return
+        if (self.tab_hit(app, host, ref) or is_navigation_page(url) or never_judged(url)
+                or not title):
+            return
+        key = (url[:400], title[:200])
+        cached = self.distraction_cache.get(key)
+        if cached:
+            self.block_site(app, host, f'This page looks distracting ("{title[:80]}").')
+            return
+        if cached is not None or self.pending or ai.chat_active.is_set():
+            return   # judged fine, or only when the AI has nothing else to do
+        domain = allowed_domain or limited["target"]
+        fut = self.pool.submit(ai.check_distraction, url, title, cfg["allowed_sites"],
+                               domain if limited else "", quick=is_feed_page(url))
+        self.pending[("distraction", key)] = ("distraction",
+                                              {"domain": domain, "key": key, "host": host,
+                                               "title": title, "app": app, "ref": ref}, fut)
 
     def no_permission(self, app: str):
         update_state(lambda s: s["no_permission"].__setitem__(app, time.time()))
@@ -389,7 +474,8 @@ class Daemon:
                         self.strikes.pop(domain)
                         self.add_penalty(domain, reason, cfg)
                     else:
-                        self.block_now[info["host"]] = (reason, now)
+                        if info.get("ref"):   # block the tab it was judged in, not another one
+                            self.tab_hits[info["ref"]] = (info["host"], reason, now)
                         self.notify("FocusGuard — warning", f"Blocked one page: {reason} "
                                     f"Another distracting page will block {domain} for a while.")
                         log(f"warning on {domain}: {reason}")
@@ -447,15 +533,51 @@ class Daemon:
                                       "Open FocusGuard if you need it.")
         log(f"blocked app {front.name}: {reason}")
 
-    def block_site(self, app: str, host: str, reason: str):
-        self.actions.append({"do": "redirect", "app": app, "url": block_page_url(host, reason)})
+    def block_site(self, app: str, host: str, reason: str, ref=None):
+        ref = ref if ref is not None else self.ref
+        act = {"do": "redirect", "app": app, "url": block_page_url(host, reason)}
+        if ref and ref[0] == app:
+            act.update(ref=list(ref[1:]), host=host)   # that exact tab, if it's still there
+        self.actions.append(act)
         self.record_block("site", host, reason)
         self.maybe_notify(host, f"{host} is blocked. {reason}")
         log(f"blocked site {host}: {reason}")
 
 
 SEARCH_SEGMENTS = {"search", "results"}
-NAV_PATHS = {"/feed/subscriptions", "/feed/you", "/feed/history", "/feed/library", "/feed/playlists"}
+NAV_PATHS = {"/feed/subscriptions", "/feed/you", "/feed/history", "/feed/library", "/feed/playlists",
+             "/home", "/feed", "/explore", "/notifications", "/messages", "/following"}
+# Social sites where the user runs their own account. Their feeds, inboxes and the post
+# composer are neither judged by title nor looked at on screen: a feed shows whatever the
+# site picked, so a meme in it doesn't mean the user went looking for memes.
+SOCIAL_HOSTS = ("x.com", "twitter.com", "linkedin.com", "facebook.com", "instagram.com",
+                "threads.net", "threads.com", "bsky.app", "reddit.com", "tiktok.com")
+SOCIAL_PATHS = ("", "/home", "/feed", "/explore", "/notifications", "/messages", "/following",
+                "/compose", "/i/", "/settings", "/search", "/direct", "/submit")
+
+
+# The user's own tools: what's on them is their own schedule, mail and documents, so a
+# calendar event called "basketball game" or a doc titled "Minecraft essay" never blocks.
+# (Not sites.google.com: anyone can put a game there.)
+TOOL_HOSTS = {"calendar.google.com", "docs.google.com", "drive.google.com", "mail.google.com",
+              "classroom.google.com", "meet.google.com", "keep.google.com", "tasks.google.com",
+              "outlook.live.com", "outlook.office.com", "outlook.office365.com",
+              "teams.microsoft.com", "onedrive.live.com", "www.icloud.com", "icloud.com",
+              "www.notion.so", "notion.so", "app.todoist.com", "zoom.us"}
+
+
+def never_judged(url: str) -> bool:
+    """The user's own tools and their own social account's feed, inbox and composer.
+    Normal allow/block rules still apply; the AI just doesn't judge what's on them."""
+    p = urlparse(url)
+    host = (p.hostname or "").lower()
+    if host in TOOL_HOSTS:
+        return True
+    if not any(host == h or host.endswith("." + h) for h in SOCIAL_HOSTS):
+        return False
+    path = p.path.rstrip("/").lower()
+    return path == "" or any(path == s or (s.endswith("/") and path.startswith(s))
+                             or path.startswith(s + "/") for s in SOCIAL_PATHS if s)
 
 
 FEED_PATHS = ("youtube.com/shorts/", "instagram.com/reel/", "instagram.com/reels/",

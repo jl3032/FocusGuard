@@ -10,7 +10,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-from .common import (DAY_NAMES, app_key, DAYS, DINNER_MINUTES, TASK_MAX_LINKS, TASK_MAX_MINUTES, mode,
+from .common import (DAY_NAMES, app_key, DAYS, DINNER_MINUTES, FREE_MINUTES, free_left, TASK_MAX_LINKS, TASK_MAX_MINUTES, mode,
                      today,
                      ServiceError, api_key_saved, gemini_key_saved, limited_items,
                      load_config, load_state, normalize_domain, paused, request, seconds_left)
@@ -400,10 +400,14 @@ class Main(ttk.Frame):
                                      command=lambda: self.op("dinner"))
         self.dinner_end_btn = ttk.Button(bar, text="End dinner break",
                                          command=lambda: self.op("dinner_end"))
+        self.free_btn = ttk.Button(bar, text=f"Free time ({FREE_MINUTES} min)",
+                                   command=lambda: self.op("free_start"))
+        self.free_stop_btn = ttk.Button(bar, text="Pause free time",
+                                        command=lambda: self.op("free_stop"))
         self.task_btn = ttk.Button(bar, text="Start a task…", command=self.start_task)
         self.task_end_btn = ttk.Button(bar, text="End task", command=lambda: self.op("task_end"))
-        self.mode_buttons = [self.clock_btn, self.dinner_btn, self.dinner_end_btn,
-                             self.task_btn, self.task_end_btn]
+        self.mode_buttons = [self.clock_btn, self.free_btn, self.free_stop_btn, self.dinner_btn,
+                             self.dinner_end_btn, self.task_btn, self.task_end_btn]
         ttk.Button(bar, text="Clock-in times…", command=self.edit_times).pack(side="right")
         ttk.Label(self, text="Limited for today (resets at midnight)").pack(anchor="w")
         self.limited_box = tk.Listbox(self, height=4)
@@ -522,6 +526,14 @@ class Main(ttk.Frame):
                                    foreground="#2a7")
             detail = "Nothing is blocked. Home rules come back by themselves after the break."
             show = [self.dinner_end_btn]
+        elif m["name"] == "free":
+            left = free_left(st, now)
+            if self.service_ok:
+                self.status.config(text=f"Free time — {int(left // 60)}:{int(left % 60):02d} left",
+                                   foreground="#2a7")
+            detail = ("Nothing is blocked. Pause free time when you're done to save the rest "
+                      "for later today; blocking comes back as soon as it's paused or used up.")
+            show = [self.free_stop_btn]
         else:
             task = m["task"]
             if self.service_ok:
@@ -532,6 +544,10 @@ class Main(ttk.Frame):
             detail = ("Work apps and sites always work. Everything else is blocked."
                       + (f" Never blocked during this task: {', '.join(items)}." if task else ""))
             show = [self.task_end_btn if task else self.task_btn]
+            left = free_left(st, now)
+            if left >= 60:
+                self.free_btn.config(text=f"Free time ({int(left // 60)} min left)")
+                show.insert(0, self.free_btn)
             if st.get("dinner_day") != today():
                 show.append(self.dinner_btn)
         self.mode_detail.config(text=detail)

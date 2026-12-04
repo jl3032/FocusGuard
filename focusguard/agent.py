@@ -13,11 +13,13 @@ import traceback
 from dataclasses import asdict
 
 from .common import ServiceError, load_config, request
-from .macos import (BROWSERS, AutomationDenied, FrontApp, browser_tab, capture_screen,
-                    frontmost_app, is_system_process, notify, quit_app, redirect_tab,
-                    screen_access, window_title)
+from .macos import (BROWSERS, AutomationDenied, FrontApp, all_tabs, browser_tab,
+                    capture_screen, frontmost_app, is_system_process, notify, quit_app,
+                    redirect_tab, running_browsers, screen_access, window_title)
 
 POLL_SECONDS = 1.0
+ALL_TABS_SECONDS = 3.0   # how often every tab of every open browser is reported
+_tabs_at = [0.0]
 
 
 _asked_screen = [0.0]
@@ -42,11 +44,22 @@ def observe(want_titles: set) -> tuple:
     if front and front.name in BROWSERS and not is_system_process(front):
         try:
             tab = browser_tab(front.name)
-            obs["tab"] = list(tab) if tab else None
+            obs["tab"] = [tab[0], tab[1]] if tab else None
+            obs["tab_ref"] = tab[2] if tab else None
         except AutomationDenied:
             obs["tab_denied"] = True
     if front and front.name in want_titles:
         obs["title"] = window_title(front.name)
+    if time.time() - _tabs_at[0] >= ALL_TABS_SECONDS:
+        # Tabs that aren't selected (a video playing in another window) are checked too.
+        _tabs_at[0] = time.time()
+        tabs = []
+        for app in running_browsers():   # never launches a browser that isn't open
+            try:
+                tabs += [[app, *t] for t in all_tabs(app)]
+            except AutomationDenied:
+                pass
+        obs["tabs"] = tabs
     return front, obs
 
 
@@ -55,7 +68,7 @@ def perform(action: dict):
     if kind == "quit":
         quit_app(FrontApp(action["name"], action.get("bundle_id", ""), int(action["pid"])))
     elif kind == "redirect":
-        redirect_tab(action["app"], action["url"])
+        redirect_tab(action["app"], action["url"], action.get("ref"), action.get("host", ""))
     elif kind == "notify":
         notify(action["title"], action["msg"])
 

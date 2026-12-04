@@ -47,6 +47,10 @@ PAGES = [
      "English essay draft - Google Docs", "", False),
     ("Game on vercel.app", "https://slope-unblocked.vercel.app/",
      "Slope - Play Unblocked Games Online", "", True),
+    ("Piano accompaniment", "https://www.youtube.com/watch?v=Pq9Rs8Tu7Vw",
+     "Seitz Concerto No. 2, 3rd mvt - Piano Accompaniment (slow practice tempo) - YouTube", YT, False),
+    ("Violin backing track", "https://www.youtube.com/watch?v=Lm4No5Pq6Rs",
+     "Suzuki Violin Book 4 - Vivaldi A minor - piano accompaniment only - YouTube", YT, False),
     ("Chess on chess.com", "https://www.chess.com/game/live/123456",
      "Live Chess - Chess.com", "chess.com", False),
 ]

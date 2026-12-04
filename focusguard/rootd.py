@@ -24,7 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from . import ai, auth, updater
-from .common import (AGENT_LABEL, AGENT_PLIST, DAYS, DINNER_MINUTES, GUI_SCRIPT, SOCKET_PATH,
+from .common import (AGENT_LABEL, AGENT_PLIST, DAYS, DINNER_MINUTES, FREE_MINUTES, GUI_SCRIPT,
+                     SOCKET_PATH, free_left,
                      TASK_MAX_LINKS, TASK_MAX_MINUTES, find_item, limited_items, load_config,
                      load_state, log, mode, new_id, normalize_domain, parse_hhmm, save_config,
                      seconds_left, site_covers, today, update_state)
@@ -156,7 +157,8 @@ class RootService:
             update_state(lambda s: s.update(paused_until=0))
             log("pause ended early by user")
             return {"ok": True}
-        if op in ("clock_in", "dinner", "dinner_end", "task_start", "task_end", "set_schedule"):
+        if op in ("clock_in", "dinner", "dinner_end", "free_start", "free_stop", "task_start",
+                  "task_end", "set_schedule"):
             return self.schedule_op(op, req, cfg)
         if op == "warm":
             threading.Thread(target=ai.warm_up, daemon=True).start()
@@ -192,6 +194,28 @@ class RootService:
         if op == "dinner_end":
             update_state(lambda s: s.update(dinner_until=0))
             log("dinner break ended early")
+            return {"ok": True}
+        if op == "free_start":
+            if m["name"] == "free":
+                return {"error": "Free time is already on."}
+            if m["name"] != "home":
+                return {"error": "Free time is for after you've clocked in (nothing is blocked "
+                                 "right now anyway)."}
+            left = free_left(st, now)
+            if left < 1:
+                return {"error": f"You've used today's {FREE_MINUTES} minutes of free time. "
+                                 "It comes back at midnight."}
+            update_state(lambda s: s.update(free_day=today(), free_since=now,
+                                            free_until=now + left))
+            log(f"free time on ({round(left / 60)} min left)")
+            return {"ok": True}
+        if op == "free_stop":
+            def stop(s):
+                if s.get("free_until", 0) > now:
+                    s["free_used"] = s.get("free_used", 0) + now - s.get("free_since", now)
+                s["free_since"] = s["free_until"] = 0
+            st = update_state(stop)
+            log(f"free time paused ({round(free_left(st, now) / 60)} min left)")
             return {"ok": True}
         if op == "task_end":
             update_state(lambda s: s.update(task=None))

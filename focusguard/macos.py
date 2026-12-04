@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
 
-from .common import ADMIN_SCRIPT, BLOCK_PAGE, GUI_APP, VENV_PYTHON, log
+from .common import ADMIN_SCRIPT, BLOCK_PAGE, GUI_APP, VENV_PYTHON, host_of, log
 
 SAFARI_LIKE = {"Safari", "Safari Technology Preview"}
 CHROME_LIKE = {"Google Chrome", "Google Chrome Canary", "Brave Browser",
@@ -128,45 +128,125 @@ def window_title(app_name: str) -> str:
         return ""
 
 
+FIELD, RECORD = chr(31), chr(30)   # separators that can't appear in a URL or a tab title
+
+
+def _automation_denied(e: OSAError) -> bool:
+    # Only macOS's own "not permitted to control this app" errors count; other
+    # AppleScript errors (Chrome busy or starting up) just mean "no tab this time".
+    msg = str(e)
+    return "-1743" in msg or "Not authorized to send Apple events" in msg
+
+
 def browser_tab(app_name: str):
-    """(url, title) of the active tab, or None."""
+    """(url, title, ref) of the active tab, or None. ref = [window id, tab id] identifies
+    that tab later, so a block lands on it even if the user has switched tabs since."""
     if app_name in SAFARI_LIKE:
         script = (f"tell application {_q(app_name)} to if (count of windows) > 0 then "
                   "return (URL of current tab of front window) & linefeed & "
-                  "(name of current tab of front window)")
+                  "(name of current tab of front window) & linefeed & "
+                  "(id of front window) & linefeed & (index of current tab of front window)")
     elif app_name in CHROME_LIKE:
         script = (f"tell application {_q(app_name)} to if (count of windows) > 0 then "
                   "return (URL of active tab of front window) & linefeed & "
-                  "(title of active tab of front window)")
+                  "(title of active tab of front window) & linefeed & "
+                  "(id of front window) & linefeed & (id of active tab of front window)")
     else:
         return None
     try:
         out = osa(script, timeout=3)
     except OSAError as e:
-        msg = str(e)
-        # Only macOS's own "not permitted to control this app" errors count; other
-        # AppleScript errors (Chrome busy or starting up) just mean "no tab this time".
-        if "-1743" in msg or "Not authorized to send Apple events" in msg:
+        if _automation_denied(e):
             raise AutomationDenied(app_name) from e
         return None
     if not out:
         return None
-    url, _, title = out.partition("\n")
-    return url.strip(), title.strip()
+    parts = out.split("\n")
+    if len(parts) < 2:
+        return None
+    url, title = parts[0].strip(), parts[1].strip()
+    ref = [parts[2].strip(), parts[3].strip()] if len(parts) >= 4 else None
+    return url, title, ref
+
+
+def running_browsers() -> list:
+    """Supported browsers that are open right now (checking doesn't launch them)."""
+    names = sorted(BROWSERS)
+    script = "set r to \"\"\n" + "\n".join(
+        f"if application {_q(n)} is running then set r to r & {_q(n)} & linefeed"
+        for n in names) + "\nreturn r"
+    try:
+        return [n for n in osa(script, timeout=3).splitlines() if n in BROWSERS]
+    except OSAError:
+        return []
+
+
+def all_tabs(app_name: str) -> list:
+    """Every tab in every window: [[window id, tab id, url, title], ...]. Safari tabs
+    have no id, so their position in the window stands in for it."""
+    if app_name in SAFARI_LIKE:
+        loop = ("repeat with i from 1 to count of tabs of w\n"
+                "try\nset t to tab i of w\n"
+                "set out to out & wid & US & i & US & (URL of t) & US & (name of t) & RS\n"
+                "end try\nend repeat")
+    elif app_name in CHROME_LIKE:
+        loop = ("repeat with t in tabs of w\n"
+                "try\nset out to out & wid & US & (id of t) & US & (URL of t) & US & "
+                "(title of t) & RS\nend try\nend repeat")
+    else:
+        return []
+    script = (f"set RS to (ASCII character 30)\nset US to (ASCII character 31)\n"
+              f"set out to \"\"\ntell application {_q(app_name)}\n"
+              f"repeat with w in windows\ntry\nset wid to id of w\n{loop}\nend try\n"
+              f"end repeat\nend tell\nreturn out")
+    try:
+        out = osa(script, timeout=4)
+    except OSAError as e:
+        if _automation_denied(e):
+            raise AutomationDenied(app_name) from e
+        return []
+    tabs = []
+    for rec in out.split(RECORD):
+        f = rec.strip("\n").split(FIELD)
+        if len(f) == 4 and f[2]:
+            tabs.append([f[0], f[1], f[2], f[3]])
+    return tabs
 
 
 def block_page_url(target: str, reason: str) -> str:
     return BLOCK_PAGE.as_uri() + "?" + urlencode({"site": target, "reason": reason})
 
 
-def redirect_tab(app_name: str, url: str) -> None:
-    tab = "current tab" if app_name in SAFARI_LIKE else "active tab"
+def _tab_spec(app_name: str, ref) -> str:
+    win, tab = int(ref[0]), int(ref[1])   # numbers only: nothing to inject into the script
+    if app_name in SAFARI_LIKE:
+        return f"tab {tab} of window id {win}"
+    return f"tab id {tab} of window id {win}"
+
+
+def redirect_tab(app_name: str, url: str, ref=None, host: str = "") -> None:
+    """Send a tab to the block page. With ref, that exact tab (wherever it is, selected or
+    not), and only if it's still on `host`; without, the selected tab of the front window."""
+    if ref:
+        try:
+            spec = _tab_spec(app_name, ref)
+        except (TypeError, ValueError, IndexError):
+            return
+        if host:
+            try:
+                now_url = osa(f"tell application {_q(app_name)} to get URL of {spec}", timeout=3)
+            except OSAError:
+                return   # the tab is gone
+            if host_of(now_url) != host:
+                return   # it has moved on to another site since
+    else:
+        spec = ("current tab" if app_name in SAFARI_LIKE else "active tab") + " of front window"
     try:
-        osa(f"tell application {_q(app_name)} to set URL of {tab} of front window to {_q(url)}")
+        osa(f"tell application {_q(app_name)} to set URL of {spec} to {_q(url)}")
     except OSAError:
         # Fall back to closing the tab if navigation is refused.
         try:
-            osa(f"tell application {_q(app_name)} to close {tab} of front window")
+            osa(f"tell application {_q(app_name)} to close {spec}")
         except OSAError:
             pass
 
