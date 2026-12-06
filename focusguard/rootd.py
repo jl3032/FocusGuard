@@ -273,11 +273,18 @@ class RootService:
     def review_task(self, purpose: str, links: list, apps: list = ()) -> dict:
         """Have the AI check that the links make sense for the task. If the AI can't answer,
         the task doesn't start (otherwise quitting the AI app would approve anything)."""
-        titles = {link: page_title(link) for link in links}
+        started = time.time()
+        # All links at once: one at a time, two slow sites took over 10 seconds.
+        with ThreadPoolExecutor(max_workers=TASK_MAX_LINKS or 1) as ex:
+            titles = dict(zip(links, ex.map(page_title, links)))
+        fetched = time.time()
         ai.chat_active.set()   # pause page checks so the AI answers this first
         try:
             fut = self.chat_pool.submit(ai.review_task, purpose, links, titles, list(apps))
-            return fut.result(timeout=TASK_REVIEW_DEADLINE)
+            verdict = fut.result(timeout=TASK_REVIEW_DEADLINE)
+            log(f"task review took {time.time() - started:.1f}s (page titles "
+                f"{fetched - started:.1f}s, AI {time.time() - fetched:.1f}s)")
+            return verdict
         except FutureTimeout:
             return {"approve": False, "reply": "The AI didn't check the links in time. "
                                                "Try again in a moment."}
@@ -462,7 +469,7 @@ def page_title(link: str) -> str:
 
     def fetch(u, limit=1_000_000):
         try:
-            r = subprocess.run(["/usr/bin/curl", "-sL", "--max-time", "6", "--max-redirs", "5",
+            r = subprocess.run(["/usr/bin/curl", "-sL", "--max-time", "4", "--max-redirs", "5",
                                 "-A", "Mozilla/5.0 (Macintosh) FocusGuard",
                                 "-H", "Accept-Language: en", "--", u],
                                capture_output=True, timeout=10)

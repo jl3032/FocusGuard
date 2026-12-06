@@ -41,7 +41,7 @@ AGENT_PLIST = Path("/Library/LaunchAgents") / f"{AGENT_LABEL}.plist"
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-DINNER_MINUTES = 30      # one dinner break a day, nothing blocked
+DINNER_MINUTES = 20      # one dinner break a day, nothing blocked
 FREE_MINUTES = 20        # free time a day: nothing blocked, switched on and off as he likes
 TASK_MAX_MINUTES = 120   # a task period: up to 2 links are never blocked
 TASK_MAX_LINKS = 2
@@ -208,7 +208,7 @@ def clock_in_at(cfg: dict, when: float = None) -> float:
 def mode(cfg: dict, st: dict, now: float = None) -> dict:
     """Which rules apply right now:
     paused (admin pause) / school (before clock-in: nothing blocked, AI off) /
-    dinner (30-min break: nothing blocked) / free (free time: nothing blocked) / home (the normal blocking, maybe with a task)."""
+    dinner (20-min break: nothing blocked) / free (free time: nothing blocked) / home (the normal blocking, maybe with a task)."""
     now = now or time.time()
     if st.get("paused_until", 0) > now:
         return {"name": "paused", "until": st["paused_until"]}

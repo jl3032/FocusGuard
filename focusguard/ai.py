@@ -40,16 +40,27 @@ def _json_call(system: str, messages: list, schema: dict, effort: str = "low",
     """kind="vision": the messages carry screenshots ("images": [base64 JPEG])."""
     cfg = load_config()
     provider = cfg.get("provider", "ollama")
+    started = time.time()
     if provider == "anthropic":
         return _claude_call(cfg, system, messages, schema, effort, max_tokens)
     if provider == "gemini":
         try:
-            return _gemini_call(cfg, system, messages, schema, timeout)
+            r = _gemini_call(cfg, system, messages, schema, timeout)
+            _log_slow("Gemini", started)
+            return r
         except GeminiUnavailable as e:
             if not _ollama_installed():
                 raise AIError(str(e)) from e
             log(f"Gemini couldn't answer ({e}); using the local AI instead")
-    return _ollama_turn(cfg, system, messages, schema, timeout, kind, priority)
+    r = _ollama_turn(cfg, system, messages, schema, timeout, kind, priority)
+    _log_slow("the local AI", started)
+    return r
+
+
+def _log_slow(who: str, started: float):
+    took = time.time() - started
+    if took > 8:
+        log(f"{who} took {took:.1f}s to answer")
 
 
 def _ollama_turn(cfg, system, messages, schema, timeout, kind, priority) -> dict:
@@ -335,7 +346,8 @@ class GeminiUnavailable(AIError):
     """Gemini can't answer right now; the local AI may stand in."""
 
 
-_gemini = {"model": None, "model_at": 0.0, "skip_until": 0.0, "why": ""}
+_gemini = {"model": None, "model_at": 0.0, "skip_until": 0.0, "why": "",
+           "no_schema": set(), "no_thinking_cfg": set()}
 _gemini_lock = threading.Lock()
 
 
@@ -415,19 +427,41 @@ def _gemini_call(cfg: dict, system: str, messages: list, schema: dict, timeout: 
                              "responseMimeType": "application/json",
                              "responseJsonSchema": schema},
     }
+    def no_schema():
+        # This model doesn't take the strict schema: ask for JSON and describe the shape.
+        body["generationConfig"].pop("responseJsonSchema", None)
+        body["systemInstruction"]["parts"][0]["text"] += (
+            "\n\nReply with only a JSON object matching this JSON schema:\n" + json.dumps(schema))
+
     try:
         model = _gemini_model(cfg, key)
         path = f"/models/{model}:generateContent"
-        try:
-            data = _gemini_request(path, key, body, min(timeout, 60))
-        except _GeminiHTTP as e:
-            if e.code != 400 or "API key" in e.detail or "API_KEY" in e.detail:
-                raise
-            # This model doesn't take the strict schema: ask for JSON and describe the shape.
-            del body["generationConfig"]["responseJsonSchema"]
-            body["systemInstruction"]["parts"][0]["text"] += (
-                "\n\nReply with only a JSON object matching this JSON schema:\n" + json.dumps(schema))
-            data = _gemini_request(path, key, body, min(timeout, 60))
+        # These are quick yes/no judgments: "thinking" first only makes the answer slower.
+        if model not in _gemini["no_thinking_cfg"]:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+        if model in _gemini["no_schema"]:
+            no_schema()
+        for _ in range(3):   # each retry drops one setting this model refused
+            try:
+                data = _gemini_request(path, key, body, min(timeout, 60))
+                break
+            except _GeminiHTTP as e:
+                if e.code != 400 or "API key" in e.detail or "API_KEY" in e.detail:
+                    raise
+                cfg_ = body["generationConfig"]
+                if "thinkingConfig" in cfg_ and "think" in e.detail.lower():
+                    del cfg_["thinkingConfig"]
+                    _gemini["no_thinking_cfg"].add(model)
+                elif "responseJsonSchema" in cfg_:
+                    no_schema()
+                    _gemini["no_schema"].add(model)
+                elif "thinkingConfig" in cfg_:
+                    del cfg_["thinkingConfig"]
+                    _gemini["no_thinking_cfg"].add(model)
+                else:
+                    raise
+        else:
+            raise GeminiUnavailable("Gemini refused the request.")
     except _GeminiHTTP as e:
         detail = e.detail
         if e.code in (400, 403) and ("API key" in detail or "API_KEY" in detail):
