@@ -41,7 +41,8 @@ AGENT_PLIST = Path("/Library/LaunchAgents") / f"{AGENT_LABEL}.plist"
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-DINNER_MINUTES = 20      # one dinner break a day, nothing blocked
+# School holiday: no school time (home rules all day) on days before this date.
+HOLIDAY_UNTIL = "2027-01-04"
 FREE_MINUTES = 20        # free time a day: nothing blocked, switched on and off as he likes
 TASK_MAX_MINUTES = 120   # a task period: up to 2 links are never blocked
 TASK_MAX_LINKS = 2
@@ -92,8 +93,6 @@ DEFAULT_STATE = {
     "no_permission": {},  # browser -> last time macOS refused to let us read its tabs
     "agent_seen": 0,      # last time the user-session helper checked in
     "clocked_in_day": "",  # date he clocked in early (home rules from then on)
-    "dinner_day": "",      # date the day's dinner break was used
-    "dinner_until": 0,
     "task": None,          # {"purpose", "links": [...], "started", "until"}
     "free_day": "",        # date the free-time minutes below belong to
     "free_used": 0,        # seconds of free time used that day (not counting a running one)
@@ -207,16 +206,15 @@ def clock_in_at(cfg: dict, when: float = None) -> float:
 
 def mode(cfg: dict, st: dict, now: float = None) -> dict:
     """Which rules apply right now:
-    paused (admin pause) / school (before clock-in: nothing blocked, AI off) /
-    dinner (20-min break: nothing blocked) / free (free time: nothing blocked) / home (the normal blocking, maybe with a task)."""
+    paused (admin pause) / school (before clock-in: nothing blocked, AI off; not during the
+    holiday) / free (free time: nothing blocked) / home (the normal blocking, maybe with a task)."""
     now = now or time.time()
     if st.get("paused_until", 0) > now:
         return {"name": "paused", "until": st["paused_until"]}
     start = clock_in_at(cfg, now)
-    if now < start and st.get("clocked_in_day") != today():
+    holiday = time.strftime("%Y-%m-%d", time.localtime(now)) < HOLIDAY_UNTIL
+    if not holiday and now < start and st.get("clocked_in_day") != today():
         return {"name": "school", "until": start}
-    if st.get("dinner_until", 0) > now:
-        return {"name": "dinner", "until": st["dinner_until"]}
     if st.get("free_until", 0) > now:
         return {"name": "free", "until": st["free_until"]}
     task = st.get("task")

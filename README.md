@@ -105,9 +105,8 @@ Anyone with the administrator password can turn it off. Without it, a determined
 
 | When | What applies |
 |---|---|
-| Midnight until the day's clock-in time | **School time:** nothing is blocked and the AI is off. |
+| Midnight until the day's clock-in time | **School time:** nothing is blocked and the AI is off. During the school holiday (until 4 January 2027) there is no school time: home rules apply all day. |
 | From the clock-in time (or earlier with **Clock in now**) until midnight | **Home rules:** the normal blocking described above. |
-| **Dinner break** (once a day, at home) | 20 minutes with nothing blocked, then home rules come back by themselves. |
 | **Free time** (20 minutes a day, at home) | Nothing is blocked while it's on. He can pause it any time to save the rest for later that day; blocking comes back the moment it's paused or used up. The clock keeps running while it's on, even if the Mac is asleep. Resets at midnight. |
 | **Task** (at home, up to 2 hours) | Type what you're working on and up to 2 links or apps. Those are never blocked or judged during the task; everything else follows home rules. |
 

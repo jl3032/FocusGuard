@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from . import ai, auth, updater
-from .common import (AGENT_LABEL, AGENT_PLIST, DAYS, DINNER_MINUTES, FREE_MINUTES, GUI_SCRIPT,
+from .common import (AGENT_LABEL, AGENT_PLIST, DAYS, FREE_MINUTES, GUI_SCRIPT,
                      SOCKET_PATH, free_left,
                      TASK_MAX_LINKS, TASK_MAX_MINUTES, find_item, limited_items, load_config,
                      load_state, log, mode, new_id, normalize_domain, parse_hhmm, save_config,
@@ -157,7 +157,7 @@ class RootService:
             update_state(lambda s: s.update(paused_until=0))
             log("pause ended early by user")
             return {"ok": True}
-        if op in ("clock_in", "dinner", "dinner_end", "free_start", "free_stop", "task_start",
+        if op in ("clock_in", "free_start", "free_stop", "task_start",
                   "task_end", "set_schedule"):
             return self.schedule_op(op, req, cfg)
         if op == "warm":
@@ -179,21 +179,6 @@ class RootService:
                 return {"error": "You're already clocked in."}
             update_state(lambda s: s.update(clocked_in_day=today()))
             log("clocked in early")
-            return {"ok": True}
-        if op == "dinner":
-            if m["name"] == "dinner":
-                return {"error": "You're already on your dinner break."}
-            if m["name"] != "home":
-                return {"error": "The dinner break is for after you've clocked in."}
-            if st.get("dinner_day") == today():
-                return {"error": "You've already had today's dinner break."}
-            update_state(lambda s: s.update(dinner_day=today(),
-                                            dinner_until=now + DINNER_MINUTES * 60))
-            log("dinner break started")
-            return {"ok": True}
-        if op == "dinner_end":
-            update_state(lambda s: s.update(dinner_until=0))
-            log("dinner break ended early")
             return {"ok": True}
         if op == "free_start":
             if m["name"] == "free":

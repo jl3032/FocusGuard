@@ -89,7 +89,7 @@ class Daemon:
         m = mode(cfg, st, now)
         self.announce(m)
         if m["name"] != "home":
-            return   # school / dinner / free time / paused: nothing blocked, no AI, limited time not counted
+            return   # school / free time / paused: nothing blocked, no AI, limited time not counted
         self.collect_ai_results(cfg)
         self.task = m["task"]
         if obs.get("tabs") is not None:
@@ -130,7 +130,7 @@ class Daemon:
             self.handle_browser(front, obs, cfg, st)
 
     def announce(self, m: dict):
-        """Tell the user when the rules change (clock-in time, end of dinner, etc.)."""
+        """Tell the user when the rules change (clock-in time, end of free time, etc.)."""
         task = m.get("task")
         if self.task_seen and (not task or task["started"] != self.task_seen["started"]):
             self.notify("FocusGuard", "Your task period is over. Normal rules are back.")
@@ -146,13 +146,11 @@ class Daemon:
         until = time.strftime("%H:%M", time.localtime(m.get("until") or 0))
         left = round(free_left(load_state()) / 60)
         msg = {"home": {"school": "Clocked in. Home rules are on.",
-                        "dinner": "Dinner break is over. Home rules are back on.",
                         "free": f"Free time is off. Blocking is back on ({left} min of free "
                                 "time left today).",
                         "paused": "The pause is over. Blocking is back on."}.get(
                             before, "Home rules are on."),
                "school": f"School time: nothing is blocked until {until}.",
-               "dinner": f"Dinner break: nothing is blocked until {until}.",
                "free": f"Free time: nothing is blocked until {until}. Pause it in FocusGuard "
                        "to save the rest for later.",
                "paused": f"Blocking is paused until {until}."}[m["name"]]

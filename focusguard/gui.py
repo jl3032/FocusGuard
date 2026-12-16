@@ -10,8 +10,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-from .common import (DAY_NAMES, app_key, DAYS, DINNER_MINUTES, FREE_MINUTES, free_left, TASK_MAX_LINKS, TASK_MAX_MINUTES, mode,
-                     today,
+from .common import (DAY_NAMES, app_key, DAYS, FREE_MINUTES, free_left, TASK_MAX_LINKS, TASK_MAX_MINUTES, mode,
                      ServiceError, api_key_saved, gemini_key_saved, limited_items,
                      load_config, load_state, normalize_domain, paused, request, seconds_left)
 from .ai import MODEL_SIZES, auto_size
@@ -396,18 +395,14 @@ class Main(ttk.Frame):
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 8))
         self.clock_btn = ttk.Button(bar, text="Clock in now", command=lambda: self.op("clock_in"))
-        self.dinner_btn = ttk.Button(bar, text=f"Dinner break ({DINNER_MINUTES} min)",
-                                     command=lambda: self.op("dinner"))
-        self.dinner_end_btn = ttk.Button(bar, text="End dinner break",
-                                         command=lambda: self.op("dinner_end"))
         self.free_btn = ttk.Button(bar, text=f"Free time ({FREE_MINUTES} min)",
                                    command=lambda: self.op("free_start"))
         self.free_stop_btn = ttk.Button(bar, text="Pause free time",
                                         command=lambda: self.op("free_stop"))
         self.task_btn = ttk.Button(bar, text="Start a task…", command=self.start_task)
         self.task_end_btn = ttk.Button(bar, text="End task", command=lambda: self.op("task_end"))
-        self.mode_buttons = [self.clock_btn, self.free_btn, self.free_stop_btn, self.dinner_btn,
-                             self.dinner_end_btn, self.task_btn, self.task_end_btn]
+        self.mode_buttons = [self.clock_btn, self.free_btn, self.free_stop_btn,
+                             self.task_btn, self.task_end_btn]
         ttk.Button(bar, text="Clock-in times…", command=self.edit_times).pack(side="right")
         ttk.Label(self, text="Limited for today (resets at midnight)").pack(anchor="w")
         self.limited_box = tk.Listbox(self, height=4)
@@ -520,12 +515,6 @@ class Main(ttk.Frame):
             detail = ("Nothing is blocked and the AI is off. Home rules start by themselves at "
                       "the clock-in time, or press Clock in now when you get home.")
             show = [self.clock_btn]
-        elif m["name"] == "dinner":
-            if self.service_ok:
-                self.status.config(text=f"Dinner break — until {at(m['until'])}",
-                                   foreground="#2a7")
-            detail = "Nothing is blocked. Home rules come back by themselves after the break."
-            show = [self.dinner_end_btn]
         elif m["name"] == "free":
             left = free_left(st, now)
             if self.service_ok:
@@ -548,8 +537,6 @@ class Main(ttk.Frame):
             if left >= 60:
                 self.free_btn.config(text=f"Free time ({int(left // 60)} min left)")
                 show.insert(0, self.free_btn)
-            if st.get("dinner_day") != today():
-                show.append(self.dinner_btn)
         self.mode_detail.config(text=detail)
         for b in self.mode_buttons:
             if b in show and not b.winfo_manager():
@@ -629,7 +616,8 @@ class Main(ttk.Frame):
         frm = ttk.Frame(win, padding=16)
         frm.pack(fill="both", expand=True)
         ttk.Label(frm, text="From midnight until the clock-in time it's school time: nothing "
-                            "is blocked. At the clock-in time home rules start.",
+                            "is blocked. At the clock-in time home rules start. (School holiday until "
+                            "4 January: no school time, home rules all day.)",
                   wraplength=380).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
         entries = {}
         for i, (d, name) in enumerate(zip(DAYS, DAY_NAMES), start=1):
