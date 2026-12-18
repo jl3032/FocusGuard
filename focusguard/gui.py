@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from .common import (DAY_NAMES, app_key, DAYS, FREE_MINUTES, free_left, TASK_MAX_LINKS, TASK_MAX_MINUTES, mode,
-                     ServiceError, api_key_saved, gemini_key_saved, limited_items,
+                     ServiceError, api_key_saved, distraction_day, gemini_key_saved, limited_items,
                      load_config, load_state, normalize_domain, paused, request, seconds_left)
 from .ai import MODEL_SIZES, auto_size
 from .macos import BROWSERS, UNMONITORABLE_BROWSERS, hardware, installed_apps, run_admin
@@ -47,6 +47,22 @@ def summarize_changes(old: dict, new: dict) -> str:
 def fmt_minutes(seconds: float) -> str:
     m = max(0, int(seconds // 60))
     return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def fmt_duration(seconds: float) -> str:
+    """Time distracted, to the second when it's short: "45s", "3m 05s", "1h 02m"."""
+    s = max(0, int(round(seconds)))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m {s % 60:02d}s"
+    return fmt_minutes(s)
+
+
+def distraction_line(d: dict) -> str:
+    times = d["times"]
+    return (f"distracted {times} time{'' if times == 1 else 's'}, "
+            f"{fmt_duration(d['seconds'])} in all")
 
 
 class ScrollFrame(ttk.Frame):
@@ -404,6 +420,12 @@ class Main(ttk.Frame):
         self.mode_buttons = [self.clock_btn, self.free_btn, self.free_stop_btn,
                              self.task_btn, self.task_end_btn]
         ttk.Button(bar, text="Clock-in times…", command=self.edit_times).pack(side="right")
+        dist = ttk.Frame(self)
+        dist.pack(fill="x", pady=(0, 8))
+        self.dist_label = ttk.Label(dist, text="", font=("Helvetica", 12, "bold"))
+        self.dist_label.pack(side="left")
+        ttk.Button(dist, text="Past days…", command=self.show_distraction_history).pack(side="left",
+                                                                                     padx=8)
         ttk.Label(self, text="Limited for today (resets at midnight)").pack(anchor="w")
         self.limited_box = tk.Listbox(self, height=4)
         self.limited_box.pack(fill="x", pady=(0, 8))
@@ -476,6 +498,7 @@ class Main(ttk.Frame):
         elif self.perm_shown:
             self.perm_bar.pack_forget()
             self.perm_shown = False
+        self.dist_label.config(text="Today: " + distraction_line(distraction_day(st)))
         self.limited_box.delete(0, "end")
         for it in limited_items(cfg):
             left = seconds_left(it, st)
@@ -544,6 +567,21 @@ class Main(ttk.Frame):
             elif b not in show and b.winfo_manager():
                 b.pack_forget()
 
+    def show_distraction_history(self):
+        days = load_state().get("distraction_days") or {}
+        lines = []
+        for i in range(14):
+            t = time.time() - i * 86400
+            day = time.strftime("%Y-%m-%d", time.localtime(t))
+            label = "Today" if i == 0 else time.strftime("%a %d %b", time.localtime(t))
+            d = distraction_day({"distraction_days": days}, day)
+            lines.append(f"{label}: {distraction_line(d)}")
+        messagebox.showinfo("Time distracted, last 14 days",
+                            "\n".join(lines) + "\n\nTimes: how often FocusGuard caught a "
+                            "distracting page, or took back an unlock for going off task. "
+                            "Time: how long he'd been on those before they were blocked.",
+                            parent=self)
+
     def op(self, name: str, **payload):
         try:
             request(name, **payload)
@@ -598,7 +636,8 @@ class Main(ttk.Frame):
                     request("task_start", timeout=75, **req)
                     self.after(0, win.destroy)
                 except ServiceError as e:
-                    self.after(0, lambda: (verdict.config(text=str(e), foreground="#c0392b"),
+                    msg = str(e)
+                    self.after(0, lambda: (verdict.config(text=msg, foreground="#c0392b"),
                                            start.state(["!disabled"])))
             threading.Thread(target=work, daemon=True).start()
         btns = ttk.Frame(frm)
@@ -715,7 +754,8 @@ class Main(ttk.Frame):
                 result = request("chat", text=text, timeout=75)
                 self.after(0, lambda: self.on_reply(result))
             except ServiceError as e:
-                self.after(0, lambda: self.on_error(str(e)))
+                msg = str(e)
+                self.after(0, lambda: self.on_error(msg))
         threading.Thread(target=work, daemon=True).start()
 
     def on_error(self, msg: str):

@@ -7,14 +7,18 @@ process, the blocked user can't switch them off or edit them.
 """
 from __future__ import annotations
 
+import json
+import re
 import time
 import traceback
+import urllib.error
+import urllib.request
 from urllib.parse import urlparse
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 
 from . import ai
-from .common import (app_key, find_item, free_left, host_of, limited_items, load_config,
+from .common import (app_key, find_item, today, free_left, host_of, limited_items, load_config,
                      load_state, log, match_site, mode, seconds_left, task_allows, update_state,
                      usage_key)
 from .macos import (BROWSERS, UNMONITORABLE_BROWSERS, FrontApp, always_allowed,
@@ -35,6 +39,7 @@ PYTHON_NAMES = {"Python", "python3", "python", "Python Launcher"}
 # Folders a standard user can't write to: an app there with the right bundle ID is
 # the real thing even if it moved (e.g. after an update).
 PROTECTED_APP_DIRS = ("/Applications/", "/System/Applications/")
+COUNT_AGAIN_AFTER = 60    # the same distracting page blocked again within this long counts once
 
 
 class Daemon:
@@ -63,6 +68,11 @@ class Daemon:
         self.screen_base = (SCREEN_EVERY_APPLE if hardware()["apple_silicon"]
                             else SCREEN_EVERY_INTEL)
         self.screen_every = self.screen_base
+        self.page_secs = {}                 # page key -> seconds it was the front tab
+        self.counted = {}                   # what -> when it was last counted as a distraction
+        self.net = ThreadPoolExecutor(max_workers=2)   # Scratch lookups (not the AI's queue)
+        self.scratch_authors = {}           # project id -> (creator or None, when looked up)
+        self.scratch_lookups = {}           # project id -> future
 
     # ------------------------------------------------------------ entry point
     def tick(self, obs: dict) -> list:
@@ -253,6 +263,11 @@ class Daemon:
         if self.tab_hit(app, host, self.ref):
             return True
         key = (url[:400], title[:200])
+        if len(self.page_secs) > 1000:
+            self.page_secs.clear()
+        self.page_secs[key] = self.page_secs.get(key, 0) + self.elapsed
+        if is_scratch(host):
+            return self.check_scratch(app, host, url, key)   # never judged by the AI
         if never_judged(url):
             return False   # their own tools, or their social account's feed/inbox/composer
         if is_navigation_page(url):
@@ -263,6 +278,7 @@ class Daemon:
         cached = self.distraction_cache.get(key)
         if cached is not None:
             if cached:   # a page already judged distracting
+                self.count_distraction(key, self.page_secs.pop(key, 0))
                 self.block_site(app, host, f'This page looks distracting ("{title[:80]}"). '
                                            "Another distracting page here will block the whole "
                                            "site for a while.")
@@ -368,12 +384,16 @@ class Daemon:
         if limited and seconds_left(limited, st) <= 0:
             self.block_site(app, host, "Today's time on this site is used up. It unblocks at midnight.")
             return
+        if is_scratch(host):
+            self.check_scratch(app, host, url, (url[:400], title[:200]))
+            return
         if (self.tab_hit(app, host, ref) or is_navigation_page(url) or never_judged(url)
                 or not title):
             return
         key = (url[:400], title[:200])
         cached = self.distraction_cache.get(key)
         if cached:
+            self.count_distraction(key)
             self.block_site(app, host, f'This page looks distracting ("{title[:80]}").')
             return
         if cached is not None or self.pending or ai.chat_active.is_set():
@@ -384,6 +404,63 @@ class Daemon:
         self.pending[("distraction", key)] = ("distraction",
                                               {"domain": domain, "key": key, "host": host,
                                                "title": title, "app": app, "ref": ref}, fut)
+
+    # ------------------------------------------------------------ Scratch
+    def check_scratch(self, app, host, url, key) -> bool:
+        """Scratch is never judged by the AI (it kept blocking his own coding). Only a
+        project made by one of SCRATCH_DISTRACTING_CREATORS counts as distracting, and that
+        project is blocked every time it's opened. Returns True if blocked."""
+        pid = scratch_project(url)
+        if not pid:
+            return False
+        creator = self.scratch_creator(pid)
+        if creator not in SCRATCH_DISTRACTING_CREATORS:
+            return False   # someone else's project, or not known yet (still looking it up)
+        self.count_distraction(("scratch", pid), self.page_secs.pop(key, 0))
+        self.block_site(app, host, f"This Scratch project is by {creator}, whose projects "
+                                   "count as distracting. Other Scratch projects are fine.")
+        return True
+
+    def scratch_creator(self, pid: str):
+        """Who made this Scratch project (lowercase), or None while looking it up or if
+        Scratch didn't say (e.g. an unshared project). Looked up in the background."""
+        fut = self.scratch_lookups.get(pid)
+        if fut and fut.done():
+            self.scratch_lookups.pop(pid)
+            try:
+                creator = fut.result()
+            except Exception as e:
+                log(f"couldn't look up Scratch project {pid}: {e}")
+                creator = None
+            if len(self.scratch_authors) > 500:
+                self.scratch_authors.clear()
+            self.scratch_authors[pid] = (creator, time.time())
+        hit = self.scratch_authors.get(pid)
+        if hit and (hit[0] or time.time() - hit[1] < 300):
+            return hit[0]   # an unknown creator is asked again after 5 minutes
+        if pid not in self.scratch_lookups:
+            self.scratch_lookups[pid] = self.net.submit(fetch_scratch_creator, pid)
+        return None
+
+    # ------------------------------------------------------------ daily distraction count
+    def count_distraction(self, what, seconds: float = 0.0):
+        """One more time distracted today, and how long he'd been on it."""
+        now = time.time()
+        if now - self.counted.get(what, 0) < COUNT_AGAIN_AFTER:
+            return
+        if len(self.counted) > 500:
+            self.counted = {k: t for k, t in self.counted.items()
+                            if now - t < COUNT_AGAIN_AFTER}
+        self.counted[what] = now
+
+        def add(s):
+            d = s.setdefault("distraction_days", {}).setdefault(today(), {"times": 0, "seconds": 0})
+            d["times"] = d.get("times", 0) + 1
+            d["seconds"] = round(d.get("seconds", 0) + seconds, 1)
+        st = update_state(add)
+        d = st["distraction_days"][today()]
+        log(f"distracted today: {d['times']} times, {round(d['seconds'])} s in all "
+            f"(+{round(seconds)} s)")
 
     def no_permission(self, app: str):
         update_state(lambda s: s["no_permission"].__setitem__(app, time.time()))
@@ -434,7 +511,7 @@ class Daemon:
             return
         self.last_check[gid] = time.time()
         fut = self.pool.submit(ai.check_on_task, grant, list(dq))
-        self.pending[gid] = ("grant", {"grant": grant}, fut)
+        self.pending[gid] = ("grant", {"grant": grant, "since": last}, fut)
 
     # ------------------------------------------------------------ AI results
     def collect_ai_results(self, cfg: dict):
@@ -460,6 +537,7 @@ class Daemon:
                     continue   # keep the title verdict; look again later
                 self.distraction_cache[info["key"]] = result["distracting"]
                 if result["distracting"]:
+                    self.count_distraction(info["key"], self.page_secs.pop(info["key"], 0))
                     if kind == "screen":
                         result["reason"] = f'On screen: {result["topic"]}. {result["reason"]}' 
                     reason = f'{result["reason"]} (page: "{info["title"][:80]}")'
@@ -488,6 +566,9 @@ class Daemon:
                                                "at": time.time(),
                                                "reason": "off task: " + result["reason"]})
                 update_state(revoke)
+                # Off task some time since the last check said he was on task.
+                self.count_distraction(("grant", g["id"]),
+                                       time.time() - info.get("since", time.time()))
                 self.samples.pop(g["id"], None)
                 self.want_titles.discard(g["target"])
                 self.notify("FocusGuard — access revoked", f"{g['target']}: {result['reason']}")
@@ -597,6 +678,37 @@ def is_navigation_page(url: str) -> bool:
     path = urlparse(url).path.rstrip("/").lower()
     return (path == "" or path in NAV_PATHS
             or any(seg in SEARCH_SEGMENTS for seg in path.split("/")))
+
+
+# Scratch: the AI doesn't judge it at all. Only projects made by these Scratch users are
+# distracting (lowercase usernames).
+SCRATCH_HOSTS = ("scratch.mit.edu",)
+SCRATCH_DISTRACTING_CREATORS = {"sharpbird"}
+SCRATCH_PROJECT = re.compile(r"^/projects/(\d+)(?:/|$)")
+
+
+def is_scratch(host: str) -> bool:
+    return any(host == h or host.endswith("." + h) for h in SCRATCH_HOSTS)
+
+
+def scratch_project(url: str):
+    """The project id of a Scratch project page (playing, editor, embed), or None."""
+    m = SCRATCH_PROJECT.match(urlparse(url).path)
+    return m.group(1) if m else None
+
+
+def fetch_scratch_creator(pid: str):
+    """Ask Scratch's free public API who made a project. None if it doesn't say."""
+    req = urllib.request.Request(f"https://api.scratch.mit.edu/projects/{pid}",
+                                 headers={"User-Agent": "FocusGuard"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None   # unshared or deleted: not someone else's published game
+        raise
+    return ((data.get("author") or {}).get("username") or "").lower() or None
 
 
 def timed(fn, *args):

@@ -98,7 +98,11 @@ DEFAULT_STATE = {
     "free_used": 0,        # seconds of free time used that day (not counting a running one)
     "free_since": 0,       # when the running free time started (0: it's off)
     "free_until": 0,       # when the running free time runs out
+    # Per day: how many times he was caught on something distracting, and how long he'd
+    # been on it in all: {"2026-12-18": {"times": 3, "seconds": 140}}. Last 60 days kept.
+    "distraction_days": {},
 }
+DISTRACTION_DAYS_KEPT = 60
 
 
 # ---------------------------------------------------------------- storage
@@ -144,7 +148,16 @@ def _prune(st: dict) -> dict:
         st["free_since"] = st["free_until"] = 0
     if st.get("free_day") != today() and not st.get("free_until"):
         st.update(free_day=today(), free_used=0)
+    days = st.get("distraction_days") or {}
+    if len(days) > DISTRACTION_DAYS_KEPT:
+        st["distraction_days"] = {d: days[d] for d in sorted(days)[-DISTRACTION_DAYS_KEPT:]}
     return st
+
+
+def distraction_day(st: dict, day: str = None) -> dict:
+    """{"times", "seconds"} for one day (today by default)."""
+    d = (st.get("distraction_days") or {}).get(day or today()) or {}
+    return {"times": d.get("times", 0), "seconds": d.get("seconds", 0)}
 
 
 def free_left(st: dict, now: float = None) -> float:
