@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from .common import (AGENT_LABEL, DEFAULT_CONFIG, EDITABLE_KEYS, GEMINI_KEY_PATH, KEY_PATH, load_config, log,
-                     normalize_domain, save_config, update_state)
+from .common import (AGENT_LABEL, DEFAULT_CONFIG, EDITABLE_KEYS, GEMINI_KEY_PATH, KEY_PATH,
+                     PARENT_KEY_PATH, load_config, log, normalize_domain, save_config,
+                     update_state)
+from .record import QUEUE, clean_code, clean_host
 
 TESTING = os.environ.get("FOCUSGUARD_TEST") == "1"
 
@@ -71,6 +74,33 @@ def clean_config(data: dict, cfg: dict) -> dict:
     return cfg
 
 
+def write_secret(path: Path, text: str):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o600)
+
+
+def set_parent(src: Path) -> int:
+    """Pair with the parent's Mac (turns activity recording on), or with an empty name
+    turn recording off and delete what hasn't been sent."""
+    data = json.loads(src.read_text())
+    src.unlink()
+    host, code = clean_host(data.get("host", "")), clean_code(data.get("code", ""))
+    if data.get("host") and not (host and code):
+        print("That computer name or pairing code isn't valid.", file=sys.stderr)
+        return 1
+    if host:
+        write_secret(PARENT_KEY_PATH, code)
+    save_config({**load_config(), "parent_host": host})
+    if not host:
+        PARENT_KEY_PATH.unlink(missing_ok=True)
+        shutil.rmtree(QUEUE, ignore_errors=True)
+    log(f"activity recording {'on, sent to ' + host if host else 'off'} (administrator approved)")
+    print("saved")
+    return 0
+
+
 def kick_agent(cfg: dict):
     if cfg.get("uid"):
         subprocess.run(["launchctl", "kickstart", "-k", f"gui/{cfg['uid']}/{AGENT_LABEL}"],
@@ -82,7 +112,7 @@ def main(argv: list) -> int:
         print("This needs administrator rights.", file=sys.stderr)
         return 1
     if len(argv) < 2:
-        print("usage: admin.py set-config FILE | pause MINUTES", file=sys.stderr)
+        print("usage: admin.py set-config FILE | set-parent FILE | pause MINUTES", file=sys.stderr)
         return 2
     cmd = argv[1]
     if cmd == "set-config" and len(argv) == 3:
@@ -93,10 +123,7 @@ def main(argv: list) -> int:
         for field, path in (("_api_key", KEY_PATH), ("_gemini_key", GEMINI_KEY_PATH)):
             key = data.get(field)
             if isinstance(key, str) and key.strip():
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w") as f:
-                    f.write(key.strip())
-                os.chmod(path, 0o600)
+                write_secret(path, key.strip())
         try:
             src.unlink()
         except OSError:
@@ -105,6 +132,8 @@ def main(argv: list) -> int:
         kick_agent(cfg)
         print("saved")
         return 0
+    if cmd == "set-parent" and len(argv) == 3:
+        return set_parent(Path(argv[2]))
     if cmd == "pause" and len(argv) == 3:
         minutes = max(1, min(240, int(argv[2])))
         update_state(lambda s: s.update(paused_until=time.time() + minutes * 60))

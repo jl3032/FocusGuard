@@ -15,6 +15,7 @@ from .common import (DAY_NAMES, app_key, DAYS, FREE_MINUTES, free_left, TASK_MAX
                      load_config, load_state, normalize_domain, paused, request, seconds_left)
 from .ai import MODEL_SIZES, auto_size
 from .macos import BROWSERS, UNMONITORABLE_BROWSERS, hardware, installed_apps, run_admin
+from .record import KEEP_DAYS, SHOT_EVERY, clean_code, clean_host
 
 COMMON_SITES = [
     "google.com", "docs.google.com", "drive.google.com", "mail.google.com",
@@ -384,6 +385,7 @@ class Main(ttk.Frame):
         self.busy = False
         self.service_ok = True
         self.version = ""
+        self.record = {}       # what the service says about activity recording
         # Load the AI model now, so the first chat message doesn't wait for it.
         threading.Thread(target=warm_ai, daemon=True).start()
 
@@ -426,6 +428,10 @@ class Main(ttk.Frame):
         self.dist_label.pack(side="left")
         ttk.Button(dist, text="Past days…", command=self.show_distraction_history).pack(side="left",
                                                                                      padx=8)
+        ttk.Button(dist, text="Parent view…", command=self.edit_parent).pack(side="right")
+        # Always visible while recording is on: the person being recorded should know.
+        self.record_label = ttk.Label(self, text="", foreground="#a60", wraplength=760)
+        self.record_label.pack(anchor="w", pady=(0, 8))
         ttk.Label(self, text="Limited for today (resets at midnight)").pack(anchor="w")
         self.limited_box = tk.Listbox(self, height=4)
         self.limited_box.pack(fill="x", pady=(0, 8))
@@ -499,6 +505,7 @@ class Main(ttk.Frame):
             self.perm_bar.pack_forget()
             self.perm_shown = False
         self.dist_label.config(text="Today: " + distraction_line(distraction_day(st)))
+        self.record_label.config(text=self.record_line(cfg))
         self.limited_box.delete(0, "end")
         for it in limited_items(cfg):
             left = seconds_left(it, st)
@@ -566,6 +573,73 @@ class Main(ttk.Frame):
                 b.pack(side="left", padx=(0, 6))
             elif b not in show and b.winfo_manager():
                 b.pack_forget()
+
+    def record_line(self, cfg) -> str:
+        if not cfg.get("parent_host"):
+            return ""
+        text = ("Activity recording is on: the apps and websites used, and a picture of the "
+                f"browser window every {SHOT_EVERY // 60} minutes, go to the parent's Mac "
+                f"({cfg['parent_host']}).")
+        sent = self.record.get("record_sent")
+        if sent:
+            text += time.strftime(" Last sent %H:%M.", time.localtime(sent))
+        elif self.record.get("record_ok") is False:
+            text += " It can't be reached right now, so records are waiting on this Mac."
+        return text
+
+    def edit_parent(self):
+        """Pair this Mac with the parent's Mac (or turn recording off): administrator only."""
+        win = tk.Toplevel(self)
+        win.title("Parent view")
+        win.transient(self)
+        frm = ttk.Frame(win, padding=16)
+        frm.pack(fill="both", expand=True)
+        host_now = load_config().get("parent_host", "")
+        ttk.Label(frm, wraplength=440, text=(
+            "Sends the apps and websites used on this Mac, and a picture of the browser window "
+            f"every {SHOT_EVERY // 60} minutes, to a parent's Mac on the same network. While "
+            "it's on, this window says so. If the parent's Mac can't be reached, records wait "
+            f"here for up to {KEEP_DAYS} days.\n\nOn the parent's Mac, open FocusGuard Parent "
+            "to see its name and pairing code.")).pack(anchor="w", pady=(0, 10))
+        ttk.Label(frm, text="Parent's Mac").pack(anchor="w")
+        host = ttk.Entry(frm, width=44)
+        host.insert(0, host_now)
+        host.pack(anchor="w", fill="x", pady=(0, 8))
+        ttk.Label(frm, text="Pairing code").pack(anchor="w")
+        code = ttk.Entry(frm, width=44)
+        code.pack(anchor="w", fill="x", pady=(0, 10))
+
+        def save(new_host, new_code, prompt):
+            fd, tmp = tempfile.mkstemp(prefix="focusguard-", suffix=".json")
+            with os.fdopen(fd, "w") as f:
+                json.dump({"host": new_host, "code": new_code}, f)
+            ok, msg = run_admin(["set-parent", tmp], prompt)
+            if ok:
+                win.destroy()
+                self.say("sys", "Activity recording is on. The first records are sent within a "
+                                "minute or two." if new_host else "Activity recording is off.")
+                return
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            messagebox.showinfo("FocusGuard", f"Not changed. ({msg})", parent=win)
+
+        def turn_on():
+            h, c = clean_host(host.get()), clean_code(code.get())
+            if not h or not c:
+                messagebox.showinfo("FocusGuard", "Type the name and the 16-character code "
+                                    "exactly as FocusGuard Parent shows them.", parent=win)
+                return
+            save(h, c, "FocusGuard: an administrator must approve recording the activity on "
+                       f"this Mac and sending it to {h}.")
+        row = ttk.Frame(frm)
+        row.pack(fill="x")
+        ttk.Button(row, text="Turn on recording", command=turn_on).pack(side="right")
+        if host_now:
+            ttk.Button(row, text="Turn off recording", command=lambda: save(
+                "", "", "FocusGuard: an administrator must approve turning OFF activity "
+                        "recording.")).pack(side="left")
 
     def show_distraction_history(self):
         days = load_state().get("distraction_days") or {}
@@ -683,7 +757,8 @@ class Main(ttk.Frame):
 
     def check_service(self):
         try:
-            self.version = request("ping", timeout=2).get("version", "")
+            self.record = request("ping", timeout=2)
+            self.version = self.record.get("version", "")
             self.service_ok = True
         except ServiceError:
             self.service_ok = False

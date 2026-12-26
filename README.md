@@ -96,7 +96,10 @@ Change them in the app (administrator password needed). They're stored in `/Libr
 - `focusguard/gui.py`: setup, time left today, AI chat
 - `focusguard/ai.py`: AI calls (gatekeeper, on-task check, distraction check)
 - `focusguard/macos.py`: `lsappinfo` and `osascript` helpers
+- `focusguard/record.py`: activity recording on the child's Mac (what's recorded, the queue, sending)
+- `focusguard/parent.py`, `assets/parent.html`: FocusGuard Parent (receiver and page on the parent's Mac)
 - `focusguard/common.py`: config/state files, site matching, client for the root service
+- `install_parent.sh`: installs FocusGuard Parent
 - `install.sh` / `install_root.sh`, `uninstall.sh` / `uninstall_root.sh`
 
 ## Limits
@@ -118,9 +121,24 @@ A task link can be a whole site (`docs.google.com`) or one page (`youtube.com/wa
 
 The AI chat gives up after a minute if the AI doesn't answer.
 
+## Parent view (activity recording)
+
+Off until an administrator turns it on. While it's on, FocusGuard's window on the child's Mac says so all the time.
+
+**What's recorded, whenever the blocked user is logged in (school time and free time too):** which app or website is in front, page titles and for how long; blocks, unlocks, distractions and rule changes; and a picture of the browser window every 5 minutes of browsing. Pictures show whatever is in that window, private messages included. Typing isn't recorded, and address parameters that can hold logins are dropped.
+
+**Set up**
+
+1. On the parent's Mac, run `zsh install_parent.sh` from this folder (no administrator password needed). It opens **FocusGuard Parent**, which shows this Mac's name and a pairing code.
+2. On the child's Mac, open FocusGuard, click **Parent view…**, type that name and code, click **Turn on recording**, and enter an administrator's password.
+
+**Where it goes:** straight from one Mac to the other over the home network, encrypted, and to no other server. When the parent's Mac is asleep or away, records wait in a root-only folder on the child's Mac for up to 7 days. On the parent's Mac, screenshots are saved in `~/Pictures/FocusGuard/<day>/` and deleted after 7 days; the timeline is kept for 60 days.
+
+**Turn it off:** **Parent view…** > **Turn off recording** (administrator password), which also deletes anything not sent yet. To remove the parent app: `zsh install_parent.sh uninstall`. The parent app doesn't update itself; download the new version and run `install_parent.sh` again.
+
 ## The AI reads the screen
 
-On work and limited sites the AI judges each page by its title, and also looks at a screenshot: when a page opens, and every 90 seconds while it stays open (every 3 minutes on Intel Macs, where it's slower). So a game on a site called "Math Practice" is still caught. Screenshots are judged by the free AI on the Mac and never saved or sent anywhere.
+On work and limited sites the AI judges each page by its title, and also looks at a screenshot: when a page opens, and every 90 seconds while it stays open (every 3 minutes on Intel Macs, where it's slower). So a game on a site called "Math Practice" is still caught. These screenshots go to the AI you chose (with Gemini, to Google; with Ollama they stay on the Mac) and aren't saved. The separate activity recording below does save screenshots, when a parent turns it on.
 
 This needs **Screen Recording** permission: System Settings → Privacy & Security → Screen Recording → turn on **python**. Until it's on, FocusGuard shows a reminder and judges by titles only. The screen models need a recent Ollama (0.7 or newer); the Ollama app updates itself.
 

@@ -43,8 +43,9 @@ COUNT_AGAIN_AFTER = 60    # the same distracting page blocked again within this 
 
 
 class Daemon:
-    def __init__(self, trusted_gui=lambda pid: False):
+    def __init__(self, trusted_gui=lambda pid: False, event=lambda kind, text: None):
         self.trusted_gui = trusted_gui      # pid -> is it FocusGuard's own window?
+        self.event = event                  # tells the activity recording what happened
         self.pool = ThreadPoolExecutor(max_workers=1)   # the local AI answers one at a time
         self.pending = {}                   # key -> (kind, info, future)
         self.distraction_cache = {}         # url -> bool
@@ -165,6 +166,7 @@ class Daemon:
                        "to save the rest for later.",
                "paused": f"Blocking is paused until {until}."}[m["name"]]
         self.notify("FocusGuard", msg)
+        self.event("rules", msg)
         log(f"rules: {before} -> {m['name']}")
 
     @staticmethod
@@ -461,6 +463,9 @@ class Daemon:
         d = st["distraction_days"][today()]
         log(f"distracted today: {d['times']} times, {round(d['seconds'])} s in all "
             f"(+{round(seconds)} s)")
+        page = {"grant": "off task on something he unlocked",
+                "scratch": f"Scratch project {what[1]}"}.get(what[0], what[1] or what[0])
+        self.event("distracted", f"{page} ({round(seconds)} s)")
 
     def no_permission(self, app: str):
         update_state(lambda s: s["no_permission"].__setitem__(app, time.time()))
@@ -571,6 +576,7 @@ class Daemon:
                                        time.time() - info.get("since", time.time()))
                 self.samples.pop(g["id"], None)
                 self.want_titles.discard(g["target"])
+                self.event("revoked", f"{g['target']}: {result['reason']}")
                 self.notify("FocusGuard — access revoked", f"{g['target']}: {result['reason']}")
                 log(f"revoked {g['kind']} {g['target']}: {result['reason']}")
                 # The next tick blocks it because the grant is gone.
@@ -591,13 +597,18 @@ class Daemon:
         log(f"penalty {domain} {minutes}m: {reason}")
 
     def record_block(self, kind: str, target: str, reason: str):
+        new = []
+
         def add(s):
             last = s["recent_blocks"][-1] if s["recent_blocks"] else None
             if last and last["target"] == target and time.time() - last["at"] < 30:
                 return
             s["recent_blocks"].append({"kind": kind, "target": target,
                                        "at": time.time(), "reason": reason})
+            new.append(True)
         update_state(add)
+        if new:
+            self.event("blocked", f"{target}: {reason}")
 
     def maybe_notify(self, target: str, msg: str):
         if time.time() - self.last_notify.get(target, 0) > NOTIFY_COOLDOWN:

@@ -1,0 +1,258 @@
+"""Activity recording for the parent (runs inside the root service).
+
+Off until an administrator pairs this Mac with the parent's Mac ("Parent view…" in the
+window). While it's on, FocusGuard's window says so. It records which app and website is in
+front and for how long, blocks and unlocks, and a picture of the browser window every few
+minutes. Records wait in a root-only folder until the parent's Mac can be reached, then
+they're sent there and deleted here. Nothing goes to any other server.
+
+Both Macs know the pairing code. Each connection is TLS; the parent's Mac proves it knows
+the code *and* owns the certificate used on that connection before anything is sent, so
+another computer on the network can't pose as it.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import secrets
+import ssl
+import threading
+import time
+import traceback
+from urllib.parse import parse_qsl, urlencode, urlparse
+
+from .common import APP_DIR, PARENT_KEY_PATH, host_of, load_config, log
+from .macos import BROWSERS, FrontApp, is_system_process
+
+PORT = 47615                 # the parent's Mac listens here
+QUEUE = APP_DIR / "record"   # root-only: what hasn't been sent yet
+SHOT_EVERY = 300             # seconds between saved pictures of the browser window
+SHOT_RETRY = 30              # ... and before asking again if the helper couldn't take one
+SEND_EVERY = 60
+MAX_GAP = 5                  # a longer pause between reports means sleep, not use
+MIN_SECONDS = 2              # shorter glances aren't worth a line
+KEEP_DAYS = 7                # unsent records older than this are deleted
+MAX_QUEUE_BYTES = 500_000_000
+KEPT_PARAMS = {"v", "q", "search_query", "list"}   # other URL parameters can hold logins
+
+
+# ---------------------------------------------------------------- pairing code
+def clean_code(text: str) -> str:
+    """The code as typed -> its 16 characters, or "" if it can't be one."""
+    code = re.sub(r"[^A-Z0-9]", "", str(text).upper()).replace("0", "O").replace("1", "I")
+    return code if re.fullmatch(r"[A-Z2-7]{16}", code) else ""
+
+
+def clean_host(text: str) -> str:
+    """"Family-MacBook" -> "Family-MacBook.local"; "" if it isn't a computer name."""
+    host = str(text).strip().rstrip(".")
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,200}[A-Za-z0-9])?", host):
+        return ""
+    return host if "." in host else host + ".local"
+
+
+def proof(code: str, role: str, cert: bytes, nonce: str = "") -> str:
+    msg = f"{role}|{nonce}|{hashlib.sha256(cert).hexdigest()}"
+    return hmac.new(code.encode(), msg.encode(), hashlib.sha256).hexdigest()
+
+
+def read_code() -> str:
+    try:
+        return clean_code(PARENT_KEY_PATH.read_text())
+    except OSError:
+        return ""
+
+
+def short_url(url: str) -> str:
+    """The address without its fragment and without parameters that may hold logins."""
+    try:
+        p = urlparse(url)
+        query = urlencode([(k, v) for k, v in parse_qsl(p.query) if k in KEPT_PARAMS])
+        return (f"{p.scheme}://{p.netloc.rpartition('@')[2]}{p.path}"
+                + (f"?{query}" if query else ""))[:300]
+    except ValueError:
+        return ""
+
+
+# ---------------------------------------------------------------- recorder
+class Recorder:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.current = None      # what's in front now: one "use" entry still growing
+        self.entries = []        # finished entries not written to the queue yet
+        self.last_seen = 0.0
+        self.shot_at = 0.0       # when the last picture was taken
+        self.asked_at = 0.0
+        self.denied_day = ""     # day the parent was told pictures aren't allowed
+        self.last_sent = 0.0
+        self.reachable = None
+        self.active = (False, 0.0)
+
+    def on(self) -> bool:
+        value, at = self.active
+        if time.time() - at > 5:
+            value = bool(load_config().get("parent_host") and read_code())
+            self.active = (value, time.time())
+        return value
+
+    def event(self, kind: str, text: str):
+        """Something worth a line: a block, an unlock, a change of rules."""
+        if self.on():
+            with self.lock:
+                self.entries.append({"t": "event", "at": time.time(), "kind": kind,
+                                     "text": str(text)[:400]})
+
+    def observe(self, obs: dict, mode_name: str) -> bool:
+        """One report from the helper. Returns True to ask for a picture next time."""
+        if not self.on():
+            with self.lock:
+                self.current, self.entries = None, []
+            return False
+        now = time.time()
+        front = FrontApp(**obs["app"]) if obs.get("app") else None
+        with self.lock:
+            gap, self.last_seen = now - self.last_seen, now
+            if not front or is_system_process(front):   # lock screen, password windows
+                self._close()
+                return False
+            url, title = (obs.get("tab") or ["", ""])[:2]
+            site = host_of(url) or ""
+            url, title = (short_url(url), title) if site else ("", "")
+            cur = self.current
+            if cur and (gap > MAX_GAP or (cur["app"], cur["url"], cur["mode"])
+                        != (front.name, url, mode_name)):
+                self._close()
+                cur = None
+            if cur:
+                cur["end"] = now
+                cur["title"] = title[:200] or cur["title"]   # titles arrive after the address
+            else:
+                self.current = {"t": "use", "start": now, "end": now, "app": front.name[:100],
+                                "site": site[:200], "url": url, "title": title[:200],
+                                "mode": mode_name}
+        if not site or front.name not in BROWSERS:
+            return False
+        if obs.get("record_denied") and self.denied_day != time.strftime("%Y-%m-%d"):
+            self.denied_day = time.strftime("%Y-%m-%d")
+            self.event("warning", "No screenshots: Screen Recording is turned off for python "
+                                  "on this Mac.")
+        shot = obs.get("record_shot")
+        if shot:
+            self.shot_at = now
+            self._write([{"t": "shot", "at": now, "app": front.name[:100], "site": site[:200],
+                          "url": url, "title": title[:200], "jpeg": shot}])
+            return False
+        if now - self.shot_at >= SHOT_EVERY and now - self.asked_at >= SHOT_RETRY:
+            self.asked_at = now
+            return True
+        return False
+
+    def _close(self):
+        cur, self.current = self.current, None
+        if cur and cur["end"] - cur["start"] >= MIN_SECONDS:
+            self.entries.append(cur)
+
+    # ------------------------------------------------------------ queue on disk
+    @staticmethod
+    def _write(entries: list):
+        QUEUE.mkdir(mode=0o700, exist_ok=True)
+        name = f"{int(time.time() * 1000):014d}-{secrets.token_hex(6)}"
+        tmp = QUEUE / (name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"id": name, "entries": entries}, f)
+        os.replace(tmp, QUEUE / (name + ".json"))
+
+    def flush(self):
+        """Move what's been recorded so far to the queue; the current entry starts afresh."""
+        with self.lock:
+            cur = self.current
+            self._close()
+            if cur:
+                self.current = {**cur, "start": cur["end"]}
+            entries, self.entries = self.entries, []
+        if entries:
+            self._write(entries)
+
+    @staticmethod
+    def queued() -> list:
+        """Unsent files, oldest first, after dropping what's too old or too much."""
+        files, total = [], 0
+        for p in sorted(QUEUE.glob("*.json"), reverse=True) if QUEUE.is_dir() else []:
+            info = p.stat()
+            total += info.st_size
+            if time.time() - info.st_mtime > KEEP_DAYS * 86400 or total > MAX_QUEUE_BYTES:
+                p.unlink()
+            else:
+                files.append(p)
+        return files[::-1]
+
+    # ------------------------------------------------------------ sending
+    def send(self, host: str, code: str, version: str = "", port: int = PORT):
+        """Send everything that's waiting. Raises OSError if the parent's Mac can't be
+        reached or isn't the one this Mac was paired with."""
+        files = self.queued()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False          # self-signed: checked with the pairing code below
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        conn = http.client.HTTPSConnection(host, port, timeout=15, context=ctx)
+        try:
+            conn.connect()
+            conn.auto_open = 0              # never reconnect to something not checked
+            cert = conn.sock.getpeercert(binary_form=True)
+            nonce = secrets.token_hex(16)
+            reply = self._post(conn, "/hello", {"nonce": nonce})
+            if not hmac.compare_digest(str(reply.get("proof", "")),
+                                       proof(code, "parent", cert, nonce)):
+                raise OSError("wrong pairing code, or not the parent's Mac")
+            auth = {"X-FocusGuard": proof(code, "child", cert)}
+            self._post(conn, "/status", {"version": version, "waiting": len(files)}, auth)
+            for p in files:
+                self._post(conn, "/upload", p.read_bytes(), auth)
+                p.unlink()
+        except http.client.HTTPException as e:
+            raise OSError(f"bad answer: {e!r}") from e
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _post(conn, path: str, body, headers: dict = None) -> dict:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        conn.request("POST", path, data, {"Content-Type": "application/json", **(headers or {})})
+        r = conn.getresponse()
+        answer = r.read(65536)
+        if r.status != 200:
+            raise OSError(f"the parent's Mac answered {r.status}")
+        try:
+            answer = json.loads(answer)
+        except ValueError as e:
+            raise OSError("garbled answer") from e
+        return answer if isinstance(answer, dict) else {}
+
+    def loop(self, version=lambda: ""):
+        while True:
+            time.sleep(SEND_EVERY)
+            try:
+                if not self.on():
+                    continue
+                self.flush()
+                try:
+                    self.send(load_config()["parent_host"], read_code(), version())
+                    self.last_sent, ok, why = time.time(), True, ""
+                except OSError as e:
+                    ok, why = False, f": {e}"
+                if ok != self.reachable:   # log changes only, not every minute away from home
+                    self.reachable = ok
+                    log("recording: " + ("sending to the parent's Mac" if ok
+                                         else "can't reach the parent's Mac, keeping records" + why))
+            except Exception:
+                log("recording error:\n" + traceback.format_exc())
+
+    def status(self) -> dict:
+        return {"recording": self.on(), "record_sent": self.last_sent,
+                "record_ok": self.reachable}

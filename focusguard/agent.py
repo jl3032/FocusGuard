@@ -25,12 +25,31 @@ _tabs_at = [0.0]
 _asked_screen = [0.0]
 
 
+RECORD_PX = 1280   # pictures a parent looks at: big enough to read
+
+
+def screen_allowed() -> bool:
+    if screen_access():
+        return True
+    if time.time() - _asked_screen[0] > 3600:
+        _asked_screen[0] = time.time()
+        screen_access(ask=True)   # macOS shows its request / lists us in Settings
+    return False
+
+
+def add_record_shot(obs: dict, app_name: str):
+    """Activity recording is on: a picture of the browser window for the parent's Mac."""
+    if not screen_allowed():
+        obs["record_denied"] = True
+        return
+    shot = capture_screen(app_name, RECORD_PX, window_only=True)
+    if shot:
+        obs["record_shot"] = shot
+
+
 def add_screen(obs: dict, app_name: str = ""):
     """The root service asked to see the screen (to judge what's on the page)."""
-    if not screen_access():
-        if time.time() - _asked_screen[0] > 3600:
-            _asked_screen[0] = time.time()
-            screen_access(ask=True)   # macOS shows its request / lists us in Settings
+    if not screen_allowed():
         obs["screen_denied"] = True
         return
     shot = capture_screen(app_name)
@@ -77,16 +96,19 @@ def main():
     cfg = load_config()
     if not cfg["onboarded"] or getpass.getuser() != cfg["user"]:
         sys.exit(0)   # not the blocked user (or not set up yet): nothing to do
-    want_titles, want_screen = set(), False
+    want_titles, want_screen, want_record = set(), False, False
     while True:
         started = time.time()
         try:
             front, obs = observe(want_titles)
             if want_screen and obs.get("tab"):
                 add_screen(obs, front.name if front else "")
+            if want_record and obs.get("tab") and front:
+                add_record_shot(obs, front.name)
             reply = request("observe", timeout=10, obs=obs)
             want_titles = set(reply.get("want_titles", []))
             want_screen = bool(reply.get("want_screen"))
+            want_record = bool(reply.get("want_record"))
             for action in reply.get("actions", []):
                 perform(action)
         except ServiceError:

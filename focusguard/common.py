@@ -27,6 +27,7 @@ LOCK_PATH = APP_DIR / ".lock"
 LOG_PATH = APP_DIR / "activity.log"
 KEY_PATH = APP_DIR / "anthropic_key"          # root-only (0600)
 GEMINI_KEY_PATH = APP_DIR / "gemini_key"      # root-only (0600)
+PARENT_KEY_PATH = APP_DIR / "parent_key"      # root-only (0600): code shared with the parent's Mac
 SOCKET_PATH = os.environ.get("FOCUSGUARD_SOCKET", str(APP_DIR / "focusguard.sock"))
 REPO_DIR = Path(__file__).resolve().parent.parent
 BLOCK_PAGE = REPO_DIR / "assets" / "blocked.html"
@@ -80,9 +81,12 @@ DEFAULT_CONFIG = {
     "ollama_model": "qwen2.5:7b",   # only used if ai_model_size isn't one of the above
     "ollama_url": "http://localhost:11434",
     "claude_model": "claude-opus-5-5",
+    # The parent's Mac that activity records are sent to ("": recording is off). Set only by
+    # pairing the two Macs, which needs an administrator password (see record.py).
+    "parent_host": "",
 }
 # Keys the admin tool accepts from the setup window.
-EDITABLE_KEYS = set(DEFAULT_CONFIG) - {"onboarded", "user", "uid"}
+EDITABLE_KEYS = set(DEFAULT_CONFIG) - {"onboarded", "user", "uid", "parent_host"}
 
 DEFAULT_STATE = {
     "grants": [],         # temporary AI unlocks

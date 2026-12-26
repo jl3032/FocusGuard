@@ -31,6 +31,7 @@ from .common import (AGENT_LABEL, AGENT_PLIST, DAYS, FREE_MINUTES, GUI_SCRIPT,
                      seconds_left, site_covers, today, update_state)
 from .daemon import Daemon
 from .macos import frontmost_app, kill_pid, notify, user_prefix
+from .record import Recorder
 
 SOL_LOCAL, LOCAL_PEERPID = 0, 0x002          # from <sys/un.h>
 TESTING = os.environ.get("FOCUSGUARD_TEST") == "1"
@@ -59,7 +60,8 @@ class RootService:
         self.lock = threading.Lock()           # guards the policy engine
         self.chat_lock = threading.Lock()
         self.update_lock = threading.Lock()
-        self.policy = Daemon(trusted_gui=self.is_gui_pid)
+        self.recorder = Recorder()             # activity for the parent's Mac, if paired
+        self.policy = Daemon(trusted_gui=self.is_gui_pid, event=self.recorder.event)
         self.chat = []                         # the unblock conversation lives here, not in the GUI
         self.chat_asks = 0                     # questions in a row the AI has asked
         self.last_agent = time.time()
@@ -143,10 +145,17 @@ class RootService:
                     return {"error": "Not FocusGuard's helper."}
             with self.lock:
                 self.last_agent = time.time()
-                actions = self.policy.tick(req.get("obs") or {})
+                obs = req.get("obs") or {}
+                actions = self.policy.tick(obs)
                 titles = sorted(self.policy.want_titles)
                 screen = self.policy.want_screen
-            return {"actions": actions, "want_titles": titles, "want_screen": screen}
+            try:   # recording must never get in the way of blocking
+                record = self.recorder.observe(obs, mode(cfg, load_state())["name"])
+            except Exception:
+                log("recording error:\n" + traceback.format_exc())
+                record = False
+            return {"actions": actions, "want_titles": titles, "want_screen": screen,
+                    "want_record": record}
         if op == "chat":
             return self.chat_turn(str(req.get("text", ""))[:2000])
         if op == "chat_reset":
@@ -164,7 +173,7 @@ class RootService:
             threading.Thread(target=ai.warm_up, daemon=True).start()
             return {"ok": True}
         if op == "ping":
-            return {"ok": True, **updater.status()}
+            return {"ok": True, **updater.status(), **self.recorder.status()}
         if op == "update":
             with self.update_lock:
                 return {"message": updater.check_and_apply()}
@@ -233,6 +242,7 @@ class RootService:
                     "until": now + minutes * 60}
             update_state(lambda s: s.update(task=task))
             log(f"task period {minutes}m: {purpose} — {items}")
+            self.recorder.event("task", f"{purpose} ({minutes} min): {items}")
             return {"ok": True}
         # set_schedule: needs the account password of the user FocusGuard is for
         self.pw_failures = [t for t in self.pw_failures if now - t < 300]
@@ -357,6 +367,7 @@ class RootService:
                                 "expires_at": time.time() + minutes * 60})
         update_state(grant)
         log(f"granted {kind} {target} for {minutes}m: {r['purpose']}")
+        self.recorder.event("unlocked", f"{target} for {minutes} min: {r['purpose']}")
         return f"Unlocked {target} for {minutes} min. Activity on it is being monitored."
 
     # ------------------------------------------------------------ watchdog
@@ -382,6 +393,7 @@ class RootService:
             run(["launchctl", "bootstrap", f"gui/{uid}", str(AGENT_PLIST)])
         self.agent_cache = (0, 0.0)
         log("FocusGuard's helper wasn't checking in; restarted it")
+        self.recorder.event("warning", "FocusGuard's helper stopped reporting and was restarted.")
 
     def enforce_without_agent(self, cfg: dict):
         """The helper is gone: check the front app ourselves and close blocked apps.
@@ -486,6 +498,8 @@ def main():
     log("root service started")
     svc = RootService()
     threading.Thread(target=svc.serve, daemon=True).start()
+    threading.Thread(target=svc.recorder.loop, args=(updater.installed_version,),
+                     daemon=True).start()
     if not TESTING:
         threading.Thread(target=updater.loop, daemon=True).start()
     svc.watchdog()

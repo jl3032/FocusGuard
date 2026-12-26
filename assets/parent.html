@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FocusGuard Parent</title>
+<style>
+:root { color-scheme: light dark;
+  --bg: light-dark(#f5f6f4, #171918); --card: light-dark(#fff, #212423);
+  --ink: light-dark(#1d2321, #e8ebe9); --soft: light-dark(#5c6662, #a0aaa6);
+  --line: light-dark(#dfe3e0, #343936); --accent: light-dark(#1f6b52, #7cc9ab);
+  --warn: light-dark(#a8481c, #f0a07a); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.45 -apple-system, "Helvetica Neue", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 20px 60px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; margin-bottom: 14px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+.soft { color: var(--soft); }
+.stale { color: var(--warn); }
+nav { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 18px 0; }
+nav .push { margin-left: auto; }
+button, input { font: inherit; color: inherit; background: var(--card);
+  border: 1px solid var(--line); border-radius: 7px; padding: 6px 12px; }
+button { cursor: pointer; }
+button:disabled { opacity: .4; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+section, details { background: var(--card); border: 1px solid var(--line);
+  border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 0 16px; }
+.scroll { max-height: 420px; overflow-y: auto; }
+table { width: 100%; border-collapse: collapse; }
+td { padding: 6px 12px 6px 0; border-top: 1px solid var(--line); vertical-align: top;
+  overflow-wrap: anywhere; }
+tr:first-child td { border-top: 0; }
+td.n { white-space: nowrap; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+td.n:first-child { width: 1%; }
+td.r { text-align: right; padding-right: 0; width: 1%; }
+a { color: var(--accent); }
+.kind { font-weight: 600; }
+.kind.alert { color: var(--warn); }
+#shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+#shots button { padding: 0; overflow: hidden; text-align: left; }
+#shots img { display: block; width: 100%; aspect-ratio: 16/10; object-fit: cover; object-position: top;
+  background: var(--line); }
+#shots span { display: block; padding: 6px 10px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; font-size: 13px; }
+dialog { max-width: 96vw; max-height: 96vh; padding: 12px; border: 0; border-radius: 10px;
+  background: var(--card); color: var(--ink); }
+dialog::backdrop { background: rgb(0 0 0 / .7); }
+dialog img { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto 10px; }
+dialog div { display: flex; gap: 8px; align-items: center; }
+dialog p { margin: 0; flex: 1; overflow-wrap: anywhere; }
+summary { cursor: pointer; }
+code { font: 600 17px ui-monospace, Menlo, monospace; user-select: all; }
+li { margin: 6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>FocusGuard Parent</h1><span id="seen" class="soft" role="status"></span></header>
+
+  <details id="pair">
+    <summary>Pair with your child's Mac</summary>
+    <ol>
+      <li>On your child's Mac, open FocusGuard and click <b>Parent view…</b></li>
+      <li>Parent's Mac: <code id="name"></code></li>
+      <li>Pairing code: <code id="code"></code></li>
+      <li>Click <b>Turn on recording</b> and type an administrator's password.</li>
+    </ol>
+    <p class="soft">Both Macs need to be on the same network. Records arrive within a minute or
+      two; when this Mac is asleep or away, they arrive later. Keep the code to yourself.</p>
+  </details>
+
+  <nav aria-label="Day">
+    <button id="prev" aria-label="Previous day">‹</button>
+    <input id="date" type="date" aria-label="Day">
+    <button id="next" aria-label="Next day">›</button>
+    <button id="today">Today</button>
+    <span id="summary" class="soft"></span>
+    <button id="folder" class="push">Open screenshots folder</button>
+  </nav>
+
+  <div class="two">
+    <section><h2>Time by app and website</h2><div class="scroll"><table id="totals"></table></div></section>
+    <section><h2>Blocks, unlocks and changes</h2><div class="scroll"><table id="events"></table></div></section>
+  </div>
+  <section><h2>Screenshots</h2><div id="shots"></div></section>
+  <section><h2>Timeline</h2><table id="uses"></table></section>
+  <p id="keep" class="soft"></p>
+</main>
+
+<dialog id="big">
+  <img id="bigimg" alt="">
+  <div><button id="bprev">‹ Earlier</button><p id="bigtext"></p><button id="bnext">Later ›</button>
+    <button id="bclose">Close</button></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const KINDS = {blocked: "Blocked", unlocked: "Unlocked by the AI", revoked: "Unlock taken back",
+  distracted: "Distracted", rules: "Rules changed", task: "Task started", warning: "Check this"};
+const ALERTS = ["distracted", "revoked", "warning"];
+let today = "", day = "", shots = [], shown = 0, lastData = "";
+
+// Page titles come from websites: always set as text, never as HTML.
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+function span(s) {
+  s = Math.round(s);
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  return m < 60 ? m + "m" : Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m";
+}
+function rows(table, list, make, empty) {
+  table.replaceChildren(...(list.length ? list.map(x => {
+    const tr = el("tr");
+    tr.append(...make(x));
+    return tr;
+  }) : [el("caption", empty, "soft")]));
+}
+function pageCell(u) {
+  const td = el("td"), name = u.title || u.site || u.app;
+  if (/^https?:\/\//.test(u.url)) {
+    const a = el("a", name);
+    a.href = u.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    td.append(a, el("div", u.site + " in " + u.app, "soft"));
+  } else td.append(name);
+  return td;
+}
+async function get(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+async function status() {
+  try {
+    const s = await get("/api/status"), first = !today;
+    const follow = day === today;
+    today = s.today;
+    if (first || (follow && day !== today)) day = today;
+    $("name").textContent = s.name;
+    $("code").textContent = s.code;
+    if (first && !s.seen) $("pair").open = true;
+    const late = s.seen && Date.now() / 1000 - s.seen > 600;
+    $("seen").textContent = !s.seen ? "Not paired yet"
+      : "Last heard from your child's Mac: " + new Date(s.seen * 1000).toLocaleString([],
+          {weekday: "short", hour: "2-digit", minute: "2-digit"})
+        + (late ? " (off, asleep or on another network)" : "");
+    $("seen").className = late ? "stale" : "soft";
+    $("keep").textContent = `Screenshots are in ${s.folder} and are deleted after ${s.keep_shot_days} days; `
+      + `copy any you want to keep to another folder. The timeline is kept for ${s.keep_days} days.`;
+    return true;
+  } catch {
+    $("seen").textContent = "FocusGuard Parent isn't answering. Open the app again.";
+    $("seen").className = "stale";
+    return false;
+  }
+}
+async function load() {
+  $("date").value = day; $("date").max = today;
+  $("next").disabled = $("today").disabled = day >= today;
+  const wanted = day, d = await get("/api/day?d=" + day);
+  const text = JSON.stringify(d);
+  if (wanted !== day || text === lastData) return;   // switched day meanwhile, or nothing new
+  lastData = text;
+  const count = d.events.filter(e => e.kind === "distracted").length;
+  $("summary").textContent = d.uses.length
+    ? `${span(d.seconds)} on screen, distracted ${count} time${count === 1 ? "" : "s"}` : "";
+  rows($("totals"), d.totals, ([n, s]) => [el("td", n), el("td", span(s), "n r")], "Nothing recorded.");
+  rows($("events"), d.events.slice().reverse(), e => {
+    const td = el("td");
+    td.append(el("div", KINDS[e.kind] || e.kind, "kind" + (ALERTS.includes(e.kind) ? " alert" : "")), e.text);
+    return [el("td", clock(e.start), "n"), td];
+  }, "Nothing recorded.");
+  rows($("uses"), d.uses.slice().reverse(), u =>
+    [el("td", clock(u.start) + "–" + clock(u.end), "n"), pageCell(u), el("td", span(u.seconds), "n r")],
+    "Nothing recorded.");
+  const open = $("big").open && shots[shown] && shots[shown].id;
+  shots = d.shots;
+  if (open) shown = Math.max(0, shots.findIndex(s => s.id === open));
+  $("shots").replaceChildren(...(shots.length ? shots.map((s, i) => {
+    const b = el("button"), img = el("img");
+    img.src = "/shot/" + s.id; img.loading = "lazy"; img.alt = "";
+    b.append(img, el("span", clock(s.start) + "  " + (s.title || s.site)));
+    b.onclick = () => { show(i); $("big").showModal(); };
+    return b;
+  }).reverse() : [el("p", "None for this day.", "soft")]));
+}
+function show(i) {
+  const s = shots[i];
+  if (!s) return;
+  shown = i;
+  $("bigimg").src = "/shot/" + s.id;
+  $("bigimg").alt = "Screenshot of " + (s.title || s.site);
+  $("bigtext").textContent = clock(s.start) + "  " + (s.title ? s.title + " (" + s.site + ")" : s.site);
+  $("bprev").disabled = i === 0;
+  $("bnext").disabled = i === shots.length - 1;
+}
+async function go(d) { if (d) { day = d; await load().catch(() => {}); } }
+function shift(n) {
+  const [y, m, d] = day.split("-").map(Number), t = new Date(Date.UTC(y, m - 1, d + n));
+  go(t.toISOString().slice(0, 10));
+}
+$("prev").onclick = () => shift(-1);
+$("next").onclick = () => shift(1);
+$("today").onclick = () => go(today);
+$("date").onchange = e => go(e.target.value);
+$("folder").onclick = () => fetch("/api/open-folder", {method: "POST"});
+$("bprev").onclick = () => show(shown - 1);
+$("bnext").onclick = () => show(shown + 1);
+$("bclose").onclick = () => $("big").close();
+$("big").onkeydown = e => {
+  if (e.key === "ArrowLeft") show(shown - 1);
+  if (e.key === "ArrowRight") show(shown + 1);
+};
+async function refresh() { if (await status()) await load().catch(() => {}); }
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>
