@@ -3,7 +3,9 @@
 Off until an administrator pairs this Mac with the parent's Mac ("Parent view…" in the
 window). While it's on, FocusGuard's window says so. It records which app and website is in
 front and for how long, blocks and unlocks, and a picture of every display every few
-minutes, whatever app is in use (not while the screen is locked). It also carries his requests to unblock something to the parent, and the answers
+minutes, whatever app is in use (not while the screen is locked).
+Until RECORD_PAUSE_UNTIL, apps, websites and pictures aren't recorded in free time and
+school time; FocusGuard's own events (rule changes, requests) still are. It also carries his requests to unblock something to the parent, and the answers
 back. Records wait in a root-only folder until the parent's Mac can be reached, then
 they're sent there and deleted here. Nothing goes to any other server.
 
@@ -28,7 +30,7 @@ import traceback
 from urllib.parse import parse_qsl, urlencode, urlparse
 
 from .common import (APP_DIR, PARENT_KEY_PATH, approved_now, host_of, load_config, load_state,
-                     log, update_state)
+                     log, record_paused, update_state)
 from .macos import FrontApp, is_system_process
 
 PORT = 47615                 # the parent's Mac listens here
@@ -140,6 +142,10 @@ class Recorder:
                 self.current, self.entries = None, []
             return False
         now = time.time()
+        if record_paused(mode_name, now):
+            with self.lock:
+                self._close()   # what was in front until now still counts
+            return False        # a picture asked for just before the pause is dropped
         front = FrontApp(**obs["app"]) if obs.get("app") else None
         with self.lock:
             gap, self.last_seen = now - self.last_seen, now

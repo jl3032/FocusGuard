@@ -12,7 +12,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 from .common import (DAY_NAMES, app_key, DAYS, FREE_MINUTES, free_left, TASK_MAX_LINKS, TASK_MAX_MINUTES, mode,
                      ServiceError, api_key_saved, parse_hhmm, distraction_day, gemini_key_saved, limited_items,
-                     load_config, load_state, normalize_domain, paused, request, seconds_left)
+                     load_config, load_state, normalize_domain, paused, record_paused, request, seconds_left)
 from .ai import MODEL_SIZES, auto_size
 from .macos import BROWSERS, UNMONITORABLE_BROWSERS, hardware, installed_apps, run_admin
 from .record import KEEP_DAYS, SHOT_EVERY, clean_code, clean_host
@@ -507,7 +507,7 @@ class Main(ttk.Frame):
             self.perm_bar.pack_forget()
             self.perm_shown = False
         self.dist_label.config(text="Today: " + distraction_line(distraction_day(st)))
-        self.record_label.config(text=self.record_line(cfg))
+        self.record_label.config(text=self.record_line(cfg, mode(cfg, st, now)["name"]))
         asked = [self.request_line(r) for r in st["requests"] if r["status"] != "cancelled"]
         self.requests_label.config(text="\n".join(asked[-4:]))
         if asked and not self.requests_label.winfo_manager():
@@ -666,13 +666,16 @@ class Main(ttk.Frame):
         ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=6)
         item.focus_set()
 
-    def record_line(self, cfg) -> str:
+    def record_line(self, cfg, mode_name: str) -> str:
         if not cfg.get("parent_host"):
             return ""
         problem = self.record.get("record_problem")
         text = ("Activity recording is on: the apps and websites used, and a picture of "
                 f"every connected display every {SHOT_EVERY // 60} minutes, go to the parent's Mac "
                 f"({cfg['parent_host']}).")
+        if record_paused(mode_name):
+            text = (f"Activity recording is paused during {mode_name} time: no apps, websites or "
+                    "pictures are recorded. It starts again when home rules do.")
         sent = self.record.get("record_sent")
         if problem:
             text += f" NOT CONNECTED, records wait on this Mac. {problem}"

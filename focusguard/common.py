@@ -44,6 +44,9 @@ DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 # School holiday: no school time (home rules all day) on days before this date.
 HOLIDAY_UNTIL = "2027-01-04"
+# On days before this date, activity recording pauses in free time and school time. From
+# this date on, it records in every mode.
+RECORD_PAUSE_UNTIL = "2027-01-04"
 FREE_MINUTES = 20        # free time a day: nothing blocked, switched on and off as he likes
 TASK_MAX_MINUTES = 120   # a task period: up to 2 links are never blocked
 TASK_MAX_LINKS = 2
@@ -254,6 +257,12 @@ def mode(cfg: dict, st: dict, now: float = None) -> dict:
         return {"name": "free", "until": st["free_until"]}
     task = st.get("task")
     return {"name": "home", "until": 0, "task": task if task and task["until"] > now else None}
+
+
+def record_paused(mode_name: str, now: float = None) -> bool:
+    """Is activity recording (apps, sites and pictures) paused under these rules?"""
+    day = time.strftime("%Y-%m-%d", time.localtime(now or time.time()))
+    return mode_name in ("free", "school") and day < RECORD_PAUSE_UNTIL
 
 
 def task_allows(task, url: str) -> bool:
