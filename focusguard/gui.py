@@ -694,7 +694,8 @@ class Main(ttk.Frame):
         ttk.Label(frm, wraplength=440, text=(
             "Sends the apps and websites used on this Mac, and a picture of every connected "
             f"display every {SHOT_EVERY // 60} minutes, to a parent's Mac on the same network. While "
-            "it's on, this window says so. If the parent's Mac can't be reached, records wait "
+            "it's on, this window says so. Apps, websites and pictures aren't recorded in free "
+            "time and school time. If the parent's Mac can't be reached, records wait "
             f"here for up to {KEEP_DAYS} days. It also lets you ask the parent to unblock "
             "something.\n\nOn the parent's Mac, open FocusGuard Parent "
             "to see its name and pairing code.")).pack(anchor="w", pady=(0, 10))

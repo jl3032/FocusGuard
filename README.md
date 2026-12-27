@@ -127,7 +127,7 @@ Off until an administrator turns it on. While it's on, FocusGuard's window on th
 
 **What's recorded while the blocked user is logged in:** which app or website is in front, page titles and for how long; blocks, unlocks, distractions and rule changes; and a picture of every connected display (one without a monitor plugged in, two with one) every 5 minutes, whatever app is in use (not while the screen is locked). Pictures show everything on those displays, private messages and notifications included. Typing isn't recorded, and address parameters that can hold logins are dropped.
 
-**Paused in free time and school time until 4 January 2027:** apps, websites and pictures aren't recorded then, and the window says so. FocusGuard's own events (free time starting and ending, requests) still show in the timeline. From 4 January, recording covers free time and school time too.
+**Paused in free time and school time:** apps, websites and pictures aren't recorded then, and the window says so. FocusGuard's own events (free time starting and ending, requests) still show in the timeline.
 
 **Set up**
 
