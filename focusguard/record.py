@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import ssl
 import threading
 import time
@@ -81,6 +82,25 @@ def short_url(url: str) -> str:
         return ""
 
 
+class WrongCode(OSError):
+    pass
+
+
+def explain(e: OSError, host: str) -> str:
+    """Why the parent's Mac couldn't be reached, in words that say what to do about it."""
+    if isinstance(e, WrongCode):
+        return f"{host} answered, but the pairing code doesn't match. Type the code again."
+    if isinstance(e, socket.gaierror):
+        return (f"No computer called {host} was found on this network. Check the name, and that "
+                "both Macs are on the same Wi-Fi.")
+    if isinstance(e, ConnectionRefusedError):
+        return f"{host} was found, but FocusGuard Parent isn't running on it."
+    if isinstance(e, socket.timeout) or "timed out" in str(e) or "No route" in str(e):
+        return (f"{host} didn't answer. It may be asleep or on another network, or a VPN or the "
+                "Wi-Fi's guest mode is keeping the two Macs apart.")
+    return f"The connection to {host} failed ({e})."
+
+
 # ---------------------------------------------------------------- recorder
 class Recorder:
     def __init__(self, answered=lambda request: None):
@@ -95,6 +115,8 @@ class Recorder:
         self.denied_day = ""     # day the parent was told pictures aren't allowed
         self.last_sent = 0.0
         self.reachable = None
+        self.problem = ""            # why the last try failed
+        self.send_lock = threading.Lock()
         self.active = (False, 0.0)
 
     def on(self) -> bool:
@@ -214,7 +236,7 @@ class Recorder:
             reply = self._post(conn, "/hello", {"nonce": nonce})
             if not hmac.compare_digest(str(reply.get("proof", "")),
                                        proof(code, "parent", cert, nonce)):
-                raise OSError("wrong pairing code, or not the parent's Mac")
+                raise WrongCode("wrong pairing code, or not the parent's Mac")
             auth = {"X-FocusGuard": proof(code, "child", cert)}
             asked = [{k: r[k] for k in ("id", "what", "start", "end", "reason", "status")}
                      for r in load_state()["requests"]]
@@ -223,7 +245,7 @@ class Recorder:
             self.take_answers(reply.get("answers"))
             for p in files:
                 self._post(conn, "/upload", p.read_bytes(), auth)
-                p.unlink()
+                p.unlink(missing_ok=True)
         except http.client.HTTPException as e:
             raise OSError(f"bad answer: {e!r}") from e
         finally:
@@ -265,6 +287,19 @@ class Recorder:
             raise OSError("garbled answer") from e
         return answer if isinstance(answer, dict) else {}
 
+    def sync(self, version: str = "") -> str:
+        """Send now. Returns "" or why it didn't work."""
+        host, before = load_config()["parent_host"], (self.reachable, self.problem)
+        with self.send_lock:
+            try:
+                self.send(host, read_code(), version)
+                self.last_sent, self.reachable, self.problem = time.time(), True, ""
+            except OSError as e:
+                self.reachable, self.problem = False, explain(e, host)
+        if (self.reachable, self.problem) != before:   # not every minute away from home
+            log("recording: " + (self.problem or "sending to the parent's Mac"))
+        return self.problem
+
     def loop(self, version=lambda: ""):
         flushed = 0.0
         while True:
@@ -278,19 +313,11 @@ class Recorder:
                 if time.time() - flushed >= SEND_EVERY - 5:
                     self.flush()
                     flushed = time.time()
-                try:
-                    self.send(load_config()["parent_host"], read_code(), version())
-                    self.last_sent, ok, why = time.time(), True, ""
-                except OSError as e:
-                    ok, why = False, f": {e}"
-                if ok != self.reachable:   # log changes only, not every minute away from home
-                    self.reachable = ok
-                    log("recording: " + ("sending to the parent's Mac" if ok
-                                         else "can't reach the parent's Mac, keeping records" + why))
+                self.sync(version())
             except Exception:
                 log("recording error:\n" + traceback.format_exc())
                 time.sleep(ASK_EVERY)
 
     def status(self) -> dict:
         return {"recording": self.on(), "record_sent": self.last_sent,
-                "record_ok": self.reachable}
+                "record_ok": self.reachable, "record_problem": self.problem}

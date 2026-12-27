@@ -90,6 +90,7 @@ def computer_name() -> str:
 class Store:
     def __init__(self):
         self.lock = threading.Lock()
+        self.tried = (0.0, "")   # last time a Mac connected (not yet: with the right code)
         self.db = sqlite3.connect(str(DATA / "activity.db"), check_same_thread=False)
         self.db.executescript("""
             create table if not exists entries (
@@ -372,6 +373,7 @@ class ReceiveHandler(Handler):
             return self.refuse(400)
         if hello:
             nonce = str(data.get("nonce", ""))[:64]
+            srv.store.tried = (time.time(), self.client_address[0])
             return self.answer_json({"proof": proof(srv.code, "parent", srv.cert, nonce)})
         if self.path == "/status":
             srv.store.set_info(seen=time.time(), version=str(data.get("version", ""))[:40])
@@ -419,7 +421,10 @@ class ViewHandler(Handler):
                                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
         if url.path == "/api/status":
             info = store.info()
-            return self.answer_json({"seen": info.get("seen", 0), "version": info.get("version", ""),
+            at, address = store.tried
+            # With the right code, a connection is followed by its status within a moment.
+            refused = address if 5 < time.time() - at < 900 and info.get("seen", 0) < at else ""
+            return self.answer_json({"seen": info.get("seen", 0), "refused": refused, "version": info.get("version", ""),
                                      "requests": store.requests(), "name": computer_name(), "folder": str(SHOTS),
                                      "keep_shot_days": KEEP_SHOT_DAYS, "keep_days": KEEP_DAYS,
                                      "code": "-".join(re.findall("....", self.server.code)),

@@ -68,6 +68,7 @@ li { margin: 6px 0; }
 <main>
   <header><h1>FocusGuard Parent</h1><span id="seen" class="soft" role="status"></span></header>
 
+  <p id="refused" class="stale" role="alert" hidden></p>
   <details id="pair">
     <summary>Pair with your child's Mac</summary>
     <ol>
@@ -77,7 +78,7 @@ li { margin: 6px 0; }
       <li>Click <b>Turn on recording</b> and type an administrator's password.</li>
     </ol>
     <p class="soft">Both Macs need to be on the same network. Records arrive within a minute or
-      two; when this Mac is asleep or away, they arrive later. Keep the code to yourself.</p>
+      two; your child's FocusGuard window says if it can't connect. When this Mac is asleep or away, they arrive later. Keep the code to yourself.</p>
   </details>
 
   <section id="asked" hidden><h2>Requests to unblock</h2><div id="asklist"></div>
@@ -201,8 +202,11 @@ async function status() {
     $("code").textContent = s.code;
     showRequests(s.requests);
     if (first && !s.seen) $("pair").open = true;
+    $("refused").hidden = !s.refused;
+    $("refused").textContent = `A Mac at ${s.refused} reached this one, but with a different pairing code. `
+      + "Type the code below again on your child's Mac.";
     const late = s.seen && Date.now() / 1000 - s.seen > 600;
-    $("seen").textContent = !s.seen ? "Not paired yet"
+    $("seen").textContent = !s.seen ? "Nothing has arrived from your child's Mac yet"
       : "Last heard from your child's Mac: " + new Date(s.seen * 1000).toLocaleString([],
           {weekday: "short", hour: "2-digit", minute: "2-digit"})
         + (late ? " (off, asleep or on another network)" : "");

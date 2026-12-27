@@ -170,6 +170,11 @@ class RootService:
         if op in ("clock_in", "free_start", "free_stop", "task_start",
                   "task_end", "set_schedule"):
             return self.schedule_op(op, req, cfg)
+        if op == "try_parent":   # right after pairing: does it really work?
+            self.recorder.active = (False, 0.0)
+            if not self.recorder.on():
+                return {"error": "This Mac isn't connected to a parent's Mac yet."}
+            return {"problem": self.recorder.sync(updater.installed_version())}
         if op == "ask_parent":
             return self.ask_parent(req)
         if op == "cancel_request":

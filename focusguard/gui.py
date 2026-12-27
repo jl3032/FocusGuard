@@ -669,14 +669,15 @@ class Main(ttk.Frame):
     def record_line(self, cfg) -> str:
         if not cfg.get("parent_host"):
             return ""
+        problem = self.record.get("record_problem")
         text = ("Activity recording is on: the apps and websites used, and a picture of the "
                 f"browser window every {SHOT_EVERY // 60} minutes, go to the parent's Mac "
                 f"({cfg['parent_host']}).")
         sent = self.record.get("record_sent")
-        if sent:
+        if problem:
+            text += f" NOT CONNECTED, records wait on this Mac. {problem}"
+        elif sent:
             text += time.strftime(" Last sent %H:%M.", time.localtime(sent))
-        elif self.record.get("record_ok") is False:
-            text += " It can't be reached right now, so records are waiting on this Mac."
         return text
 
     def edit_parent(self):
@@ -709,8 +710,10 @@ class Main(ttk.Frame):
             ok, msg = run_admin(["set-parent", tmp], prompt)
             if ok:
                 win.destroy()
-                self.say("sys", "Activity recording is on. The first records are sent within a "
-                                "minute or two." if new_host else "Activity recording is off.")
+                self.say("sys", f"Saved. Connecting to {new_host}…" if new_host
+                         else "Activity recording is off.")
+                if new_host:
+                    threading.Thread(target=self.try_parent, daemon=True).start()
                 return
             try:
                 os.unlink(tmp)
@@ -733,6 +736,14 @@ class Main(ttk.Frame):
             ttk.Button(row, text="Turn off recording", command=lambda: save(
                 "", "", "FocusGuard: an administrator must approve turning OFF activity "
                         "recording.")).pack(side="left")
+
+    def try_parent(self):
+        try:
+            problem = request("try_parent", timeout=90).get("problem")
+            msg = f"Not connected yet. {problem}" if problem else "Connected to the parent's Mac."
+        except ServiceError as e:
+            msg = str(e)
+        self.after(0, lambda: self.say("sys", msg))
 
     def show_distraction_history(self):
         days = load_state().get("distraction_days") or {}
