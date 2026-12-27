@@ -245,7 +245,7 @@ async function load() {
   $("shots").replaceChildren(...(shots.length ? shots.map((s, i) => {
     const b = el("button"), img = el("img");
     img.src = "/shot/" + s.id; img.loading = "lazy"; img.alt = "";
-    b.append(img, el("span", clock(s.start) + "  " + screen(s) + (s.title || s.site)));
+    b.append(img, el("span", clock(s.start) + "  " + screen(s) + (s.title || s.site || s.app)));
     b.onclick = () => { show(i); $("big").showModal(); };
     return b;
   }).reverse() : [el("p", "None for this day.", "soft")]));
@@ -256,8 +256,8 @@ function show(i) {
   if (!s) return;
   shown = i;
   $("bigimg").src = "/shot/" + s.id;
-  $("bigimg").alt = "Screenshot of " + (s.title || s.site);
-  $("bigtext").textContent = clock(s.start) + "  " + screen(s) + (s.title ? s.title + " (" + s.site + ")" : s.site);
+  $("bigimg").alt = "Screenshot of " + (s.title || s.site || s.app);
+  $("bigtext").textContent = clock(s.start) + "  " + screen(s) + (s.title ? s.title + " (" + s.site + ")" : s.site || s.app);
   $("bprev").disabled = i === 0;
   $("bnext").disabled = i === shots.length - 1;
 }

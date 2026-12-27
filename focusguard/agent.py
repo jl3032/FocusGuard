@@ -106,7 +106,7 @@ def main():
             front, obs = observe(want_titles)
             if want_screen and obs.get("tab"):
                 add_screen(obs, front.name if front else "")
-            if want_record and obs.get("tab"):
+            if want_record:
                 add_record_shots(obs)
             reply = request("observe", timeout=10, obs=obs)
             want_titles = set(reply.get("want_titles", []))

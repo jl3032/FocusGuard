@@ -671,7 +671,7 @@ class Main(ttk.Frame):
             return ""
         problem = self.record.get("record_problem")
         text = ("Activity recording is on: the apps and websites used, and a picture of "
-                f"every connected display every {SHOT_EVERY // 60} minutes of browsing, go to the parent's Mac "
+                f"every connected display every {SHOT_EVERY // 60} minutes, go to the parent's Mac "
                 f"({cfg['parent_host']}).")
         sent = self.record.get("record_sent")
         if problem:
@@ -690,7 +690,7 @@ class Main(ttk.Frame):
         host_now = load_config().get("parent_host", "")
         ttk.Label(frm, wraplength=440, text=(
             "Sends the apps and websites used on this Mac, and a picture of every connected "
-            f"display every {SHOT_EVERY // 60} minutes of browsing, to a parent's Mac on the same network. While "
+            f"display every {SHOT_EVERY // 60} minutes, to a parent's Mac on the same network. While "
             "it's on, this window says so. If the parent's Mac can't be reached, records wait "
             f"here for up to {KEEP_DAYS} days. It also lets you ask the parent to unblock "
             "something.\n\nOn the parent's Mac, open FocusGuard Parent "

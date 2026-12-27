@@ -3,7 +3,7 @@
 Off until an administrator pairs this Mac with the parent's Mac ("Parent view…" in the
 window). While it's on, FocusGuard's window says so. It records which app and website is in
 front and for how long, blocks and unlocks, and a picture of every display every few
-minutes of browsing. It also carries his requests to unblock something to the parent, and the answers
+minutes, whatever app is in use (not while the screen is locked). It also carries his requests to unblock something to the parent, and the answers
 back. Records wait in a root-only folder until the parent's Mac can be reached, then
 they're sent there and deleted here. Nothing goes to any other server.
 
@@ -29,7 +29,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 
 from .common import (APP_DIR, PARENT_KEY_PATH, approved_now, host_of, load_config, load_state,
                      log, update_state)
-from .macos import BROWSERS, FrontApp, is_system_process
+from .macos import FrontApp, is_system_process
 
 PORT = 47615                 # the parent's Mac listens here
 QUEUE = APP_DIR / "record"   # root-only: what hasn't been sent yet
@@ -161,8 +161,6 @@ class Recorder:
                 self.current = {"t": "use", "start": now, "end": now, "app": front.name[:100],
                                 "site": site[:200], "url": url, "title": title[:200],
                                 "mode": mode_name}
-        if not site or front.name not in BROWSERS:
-            return False
         if obs.get("record_denied") and self.denied_day != time.strftime("%Y-%m-%d"):
             self.denied_day = time.strftime("%Y-%m-%d")
             self.event("warning", "No screenshots: Screen Recording is turned off for python "

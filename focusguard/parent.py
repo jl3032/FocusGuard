@@ -124,7 +124,7 @@ class Store:
                 if e["t"] == "shot":
                     e["file"] = save_shot(
                         e.pop("jpeg"), e["start"],
-                        e["site"] + (f" screen {e['screen']}" if e["screens"] > 1 else ""))
+                        (e["site"] or e["app"]) + (f" screen {e['screen']}" if e["screens"] > 1 else ""))
                 day = time.strftime("%Y-%m-%d", time.localtime(e["start"]))
                 self.db.execute(
                     "insert into entries (batch, pos, type, day, start, end, data) "

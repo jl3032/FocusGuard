@@ -125,7 +125,7 @@ The AI chat gives up after a minute if the AI doesn't answer.
 
 Off until an administrator turns it on. While it's on, FocusGuard's window on the child's Mac says so all the time.
 
-**What's recorded, whenever the blocked user is logged in (school time and free time too):** which app or website is in front, page titles and for how long; blocks, unlocks, distractions and rule changes; and a picture of every connected display (one without a monitor plugged in, two with one) every 5 minutes of browsing. Pictures show everything on those displays, private messages and notifications included. Typing isn't recorded, and address parameters that can hold logins are dropped.
+**What's recorded, whenever the blocked user is logged in (school time and free time too):** which app or website is in front, page titles and for how long; blocks, unlocks, distractions and rule changes; and a picture of every connected display (one without a monitor plugged in, two with one) every 5 minutes, whatever app is in use (not while the screen is locked). Pictures show everything on those displays, private messages and notifications included. Typing isn't recorded, and address parameters that can hold logins are dropped.
 
 **Set up**
 
