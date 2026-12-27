@@ -122,7 +122,9 @@ class Store:
                 if not e:
                     continue
                 if e["t"] == "shot":
-                    e["file"] = save_shot(e.pop("jpeg"), e["start"], e["site"])
+                    e["file"] = save_shot(
+                        e.pop("jpeg"), e["start"],
+                        e["site"] + (f" screen {e['screen']}" if e["screens"] > 1 else ""))
                 day = time.strftime("%Y-%m-%d", time.localtime(e["start"]))
                 self.db.execute(
                     "insert into entries (batch, pos, type, day, start, end, data) "
@@ -255,7 +257,9 @@ def clean_entry(e):
         return None
     if not at or not jpeg.startswith(b"\xff\xd8\xff"):
         return None
-    return {**out, "start": at, "end": at, "jpeg": jpeg}
+    screen, screens = (v if type(v) is int and 1 <= v <= 20 else 1
+                       for v in (e.get("screen"), e.get("screens")))
+    return {**out, "start": at, "end": at, "jpeg": jpeg, "screen": screen, "screens": screens}
 
 
 def clean_request(r):
@@ -282,13 +286,13 @@ def tell_parent(r: dict):
                     "Parent to answer.", "Request to unblock"], capture_output=True, timeout=10)
 
 
-def save_shot(jpeg: bytes, at: float, site: str) -> str:
-    """Save a picture as <day>/<time> <site>.jpg. Returns its path inside SHOTS."""
+def save_shot(jpeg: bytes, at: float, name: str) -> str:
+    """Save a picture as <day>/<time> <name>.jpg. Returns its path inside SHOTS."""
     lt = time.localtime(at)
     folder = SHOTS / time.strftime("%Y-%m-%d", lt)
     folder.mkdir(parents=True, exist_ok=True)
-    site = re.sub(r"[^A-Za-z0-9.-]", "_", site).strip(".")[:80] or "screen"
-    base = f"{time.strftime('%H.%M.%S', lt)} {site}"
+    name = re.sub(r"[^A-Za-z0-9. -]", "_", name).strip(". ")[-80:] or "screen"
+    base = f"{time.strftime('%H.%M.%S', lt)} {name}"
     path, n = folder / f"{base}.jpg", 1
     while path.exists():
         n += 1

@@ -352,33 +352,59 @@ def window_rect(app_name: str):
     return left, top, right - left, bottom - top
 
 
-def capture_screen(app_name: str = "", px: int = SCREENSHOT_PX, window_only: bool = False):
+def capture_screen(app_name: str = ""):
     """Screenshot as base64 JPEG, or None. Nothing is kept on disk. With app_name, only
     that app's front window is captured, so the wallpaper and other windows can't be
-    mistaken for what the user is doing; otherwise (or if that fails,
-    unless window_only) the main display."""
+    mistaken for what the user is doing; otherwise (or if that fails) the main display."""
     d = tempfile.mkdtemp(prefix="fg-")
     try:
         raw, small = os.path.join(d, "s.jpg"), os.path.join(d, "t.jpg")
         rect = window_rect(app_name) if app_name else None
-        if rect == HIDDEN or (window_only and not rect):
+        if rect == HIDDEN:
             return None
         r = None
         if rect:
             r = subprocess.run(["screencapture", "-x", "-t", "jpg",
                                 "-R" + ",".join(map(str, rect)), raw],
                                capture_output=True, timeout=10)
-        if not window_only and (not r or r.returncode != 0 or not os.path.exists(raw)):
+        if not r or r.returncode != 0 or not os.path.exists(raw):
             r = subprocess.run(["screencapture", "-x", "-m", "-t", "jpg", raw],
                                capture_output=True, timeout=10)
         if r.returncode != 0 or not os.path.exists(raw):
             return None
-        subprocess.run(["sips", "-Z", str(px), "-s", "formatOptions", "60", raw,
+        subprocess.run(["sips", "-Z", str(SCREENSHOT_PX), "-s", "formatOptions", "60", raw,
                         "--out", small], capture_output=True, timeout=10)
         with open(small if os.path.exists(small) else raw, "rb") as f:
             return base64.b64encode(f.read()).decode()
     except (OSError, subprocess.TimeoutExpired):
         return None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+MAX_DISPLAYS = 6
+
+
+def capture_displays(px: int) -> list:
+    """One base64 JPEG per connected display, the main one first; [] if that fails.
+    macOS fills one file per display and leaves the other names unused."""
+    d = tempfile.mkdtemp(prefix="fg-")
+    try:
+        files = [os.path.join(d, f"{i}.jpg") for i in range(MAX_DISPLAYS)]
+        r = subprocess.run(["screencapture", "-x", "-t", "jpg", *files],
+                           capture_output=True, timeout=15)
+        shots = []
+        for path in files if r.returncode == 0 else []:
+            if not os.path.exists(path):
+                break
+            small = path[:-4] + "-small.jpg"
+            subprocess.run(["sips", "-Z", str(px), "-s", "formatOptions", "60", path,
+                            "--out", small], capture_output=True, timeout=10)
+            with open(small if os.path.exists(small) else path, "rb") as f:
+                shots.append(base64.b64encode(f.read()).decode())
+        return shots
+    except (OSError, subprocess.TimeoutExpired):
+        return []
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -14,7 +14,7 @@ from dataclasses import asdict
 
 from .common import ServiceError, load_config, request
 from .macos import (BROWSERS, AutomationDenied, FrontApp, all_tabs, browser_tab,
-                    capture_screen, frontmost_app, is_system_process, notify, quit_app,
+                    capture_displays, capture_screen, frontmost_app, is_system_process, notify, quit_app,
                     redirect_tab, running_browsers, screen_access, window_title)
 
 POLL_SECONDS = 1.0
@@ -25,7 +25,8 @@ _tabs_at = [0.0]
 _asked_screen = [0.0]
 
 
-RECORD_PX = 1280   # pictures a parent looks at: big enough to read
+RECORD_PX = 1600   # pictures a parent looks at: big enough to read
+RECORD_MAX = 6_000_000   # the root service takes 8 MB per report
 
 
 def screen_allowed() -> bool:
@@ -37,14 +38,16 @@ def screen_allowed() -> bool:
     return False
 
 
-def add_record_shot(obs: dict, app_name: str):
-    """Activity recording is on: a picture of the browser window for the parent's Mac."""
+def add_record_shots(obs: dict):
+    """Activity recording is on: a picture of every display for the parent's Mac."""
     if not screen_allowed():
         obs["record_denied"] = True
         return
-    shot = capture_screen(app_name, RECORD_PX, window_only=True)
-    if shot:
-        obs["record_shot"] = shot
+    shots = capture_displays(RECORD_PX)
+    while sum(map(len, shots)) > RECORD_MAX:
+        shots.pop()
+    if shots:
+        obs["record_shots"] = shots
 
 
 def add_screen(obs: dict, app_name: str = ""):
@@ -103,8 +106,8 @@ def main():
             front, obs = observe(want_titles)
             if want_screen and obs.get("tab"):
                 add_screen(obs, front.name if front else "")
-            if want_record and obs.get("tab") and front:
-                add_record_shot(obs, front.name)
+            if want_record and obs.get("tab"):
+                add_record_shots(obs)
             reply = request("observe", timeout=10, obs=obs)
             want_titles = set(reply.get("want_titles", []))
             want_screen = bool(reply.get("want_screen"))

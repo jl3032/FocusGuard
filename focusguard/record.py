@@ -2,8 +2,8 @@
 
 Off until an administrator pairs this Mac with the parent's Mac ("Parent view…" in the
 window). While it's on, FocusGuard's window says so. It records which app and website is in
-front and for how long, blocks and unlocks, and a picture of the browser window every few
-minutes. It also carries his requests to unblock something to the parent, and the answers
+front and for how long, blocks and unlocks, and a picture of every display every few
+minutes of browsing. It also carries his requests to unblock something to the parent, and the answers
 back. Records wait in a root-only folder until the parent's Mac can be reached, then
 they're sent there and deleted here. Nothing goes to any other server.
 
@@ -33,7 +33,7 @@ from .macos import BROWSERS, FrontApp, is_system_process
 
 PORT = 47615                 # the parent's Mac listens here
 QUEUE = APP_DIR / "record"   # root-only: what hasn't been sent yet
-SHOT_EVERY = 300             # seconds between saved pictures of the browser window
+SHOT_EVERY = 300             # seconds between saved pictures of the displays
 SHOT_RETRY = 30              # ... and before asking again if the helper couldn't take one
 SEND_EVERY = 60
 ASK_EVERY = 10               # ... while a request is unanswered or its time is running
@@ -167,11 +167,13 @@ class Recorder:
             self.denied_day = time.strftime("%Y-%m-%d")
             self.event("warning", "No screenshots: Screen Recording is turned off for python "
                                   "on this Mac.")
-        shot = obs.get("record_shot")
-        if shot:
+        shots = obs.get("record_shots")
+        if shots:
             self.shot_at = now
-            self._write([{"t": "shot", "at": now, "app": front.name[:100], "site": site[:200],
-                          "url": url, "title": title[:200], "jpeg": shot}])
+            for i, shot in enumerate(shots, 1):   # one per display, sent separately
+                self._write([{"t": "shot", "at": now, "app": front.name[:100],
+                              "site": site[:200], "url": url, "title": title[:200],
+                              "screen": i, "screens": len(shots), "jpeg": shot}])
             return False
         if now - self.shot_at >= SHOT_EVERY and now - self.asked_at >= SHOT_RETRY:
             self.asked_at = now
