@@ -134,6 +134,8 @@ Off until an administrator turns it on. While it's on, FocusGuard's window on th
 
 **Where it goes:** straight from one Mac to the other over the home network, encrypted, and to no other server. When the parent's Mac is asleep or away, records wait in a root-only folder on the child's Mac for up to 7 days. On the parent's Mac, screenshots are saved in `~/Pictures/FocusGuard/<day>/` and deleted after 7 days; the timeline is kept for 60 days.
 
+**Asking the parent:** in FocusGuard, **Ask parent…** asks to unblock one website or app, or everything, from one time to another (today or tomorrow, 12 hours at most), with a reason. The parent gets a notification and clicks **Approve** or **Deny** in FocusGuard Parent; an approved request can be ended early there. The answer reaches the child's Mac within about 10 seconds when both Macs are on and on the same network; otherwise it waits. Approved sites and apps aren't blocked or judged by the AI during that time and don't use up daily time, and activity recording keeps running. Only the paired parent's Mac can approve.
+
 **Turn it off:** **Parent view…** > **Turn off recording** (administrator password), which also deletes anything not sent yet. To remove the parent app: `zsh install_parent.sh uninstall`. The parent app doesn't update itself; download the new version and run `install_parent.sh` again.
 
 ## The AI reads the screen

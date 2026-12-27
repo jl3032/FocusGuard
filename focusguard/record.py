@@ -3,7 +3,8 @@
 Off until an administrator pairs this Mac with the parent's Mac ("Parent view…" in the
 window). While it's on, FocusGuard's window says so. It records which app and website is in
 front and for how long, blocks and unlocks, and a picture of the browser window every few
-minutes. Records wait in a root-only folder until the parent's Mac can be reached, then
+minutes. It also carries his requests to unblock something to the parent, and the answers
+back. Records wait in a root-only folder until the parent's Mac can be reached, then
 they're sent there and deleted here. Nothing goes to any other server.
 
 Both Macs know the pairing code. Each connection is TLS; the parent's Mac proves it knows
@@ -25,7 +26,8 @@ import time
 import traceback
 from urllib.parse import parse_qsl, urlencode, urlparse
 
-from .common import APP_DIR, PARENT_KEY_PATH, host_of, load_config, log
+from .common import (APP_DIR, PARENT_KEY_PATH, approved_now, host_of, load_config, load_state,
+                     log, update_state)
 from .macos import BROWSERS, FrontApp, is_system_process
 
 PORT = 47615                 # the parent's Mac listens here
@@ -33,6 +35,7 @@ QUEUE = APP_DIR / "record"   # root-only: what hasn't been sent yet
 SHOT_EVERY = 300             # seconds between saved pictures of the browser window
 SHOT_RETRY = 30              # ... and before asking again if the helper couldn't take one
 SEND_EVERY = 60
+ASK_EVERY = 10               # ... while a request is unanswered or its time is running
 MAX_GAP = 5                  # a longer pause between reports means sleep, not use
 MIN_SECONDS = 2              # shorter glances aren't worth a line
 KEEP_DAYS = 7                # unsent records older than this are deleted
@@ -80,7 +83,9 @@ def short_url(url: str) -> str:
 
 # ---------------------------------------------------------------- recorder
 class Recorder:
-    def __init__(self):
+    def __init__(self, answered=lambda request: None):
+        self.answered = answered     # told about each answer from the parent
+        self.wake = threading.Event()   # set to send right away (a new request)
         self.lock = threading.Lock()
         self.current = None      # what's in front now: one "use" entry still growing
         self.entries = []        # finished entries not written to the queue yet
@@ -211,7 +216,11 @@ class Recorder:
                                        proof(code, "parent", cert, nonce)):
                 raise OSError("wrong pairing code, or not the parent's Mac")
             auth = {"X-FocusGuard": proof(code, "child", cert)}
-            self._post(conn, "/status", {"version": version, "waiting": len(files)}, auth)
+            asked = [{k: r[k] for k in ("id", "what", "start", "end", "reason", "status")}
+                     for r in load_state()["requests"]]
+            reply = self._post(conn, "/status", {"version": version, "waiting": len(files),
+                                                 "requests": asked}, auth)
+            self.take_answers(reply.get("answers"))
             for p in files:
                 self._post(conn, "/upload", p.read_bytes(), auth)
                 p.unlink()
@@ -219,6 +228,28 @@ class Recorder:
             raise OSError(f"bad answer: {e!r}") from e
         finally:
             conn.close()
+
+    def take_answers(self, answers):
+        """Apply the parent's answers. Only called on a connection where the parent's Mac
+        has proved itself, so nobody else can approve a request."""
+        if not isinstance(answers, dict):
+            return
+        changed = []
+
+        def apply(s):
+            for r in s["requests"]:
+                new = answers.get(r["id"])
+                if (new in ("approved", "denied", "ended") and new != r["status"]
+                        and r["status"] in ("pending", "approved")):
+                    r["status"] = new
+                    changed.append(dict(r))
+        if any(answers.get(r["id"]) not in (None, r["status"]) for r in load_state()["requests"]):
+            update_state(apply)
+        for r in changed:
+            log(f"request {r['status']} by the parent: {r['what']}")
+            self.answered(r)
+        if changed:
+            self.wake.set()   # confirm it, so the parent's page can say it arrived
 
     @staticmethod
     def _post(conn, path: str, body, headers: dict = None) -> dict:
@@ -235,12 +266,18 @@ class Recorder:
         return answer if isinstance(answer, dict) else {}
 
     def loop(self, version=lambda: ""):
+        flushed = 0.0
         while True:
-            time.sleep(SEND_EVERY)
             try:
+                st = load_state()
+                hurry = approved_now(st) or any(r["status"] == "pending" for r in st["requests"])
+                self.wake.wait(ASK_EVERY if hurry else SEND_EVERY)
+                self.wake.clear()
                 if not self.on():
                     continue
-                self.flush()
+                if time.time() - flushed >= SEND_EVERY - 5:
+                    self.flush()
+                    flushed = time.time()
                 try:
                     self.send(load_config()["parent_host"], read_code(), version())
                     self.last_sent, ok, why = time.time(), True, ""
@@ -252,6 +289,7 @@ class Recorder:
                                          else "can't reach the parent's Mac, keeping records" + why))
             except Exception:
                 log("recording error:\n" + traceback.format_exc())
+                time.sleep(ASK_EVERY)
 
     def status(self) -> dict:
         return {"recording": self.on(), "record_sent": self.last_sent,

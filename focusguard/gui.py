@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from .common import (DAY_NAMES, app_key, DAYS, FREE_MINUTES, free_left, TASK_MAX_LINKS, TASK_MAX_MINUTES, mode,
-                     ServiceError, api_key_saved, distraction_day, gemini_key_saved, limited_items,
+                     ServiceError, api_key_saved, parse_hhmm, distraction_day, gemini_key_saved, limited_items,
                      load_config, load_state, normalize_domain, paused, request, seconds_left)
 from .ai import MODEL_SIZES, auto_size
 from .macos import BROWSERS, UNMONITORABLE_BROWSERS, hardware, installed_apps, run_admin
@@ -422,6 +422,7 @@ class Main(ttk.Frame):
         self.mode_buttons = [self.clock_btn, self.free_btn, self.free_stop_btn,
                              self.task_btn, self.task_end_btn]
         ttk.Button(bar, text="Clock-in times…", command=self.edit_times).pack(side="right")
+        ttk.Button(bar, text="Ask parent…", command=self.ask_parent).pack(side="right", padx=6)
         dist = ttk.Frame(self)
         dist.pack(fill="x", pady=(0, 8))
         self.dist_label = ttk.Label(dist, text="", font=("Helvetica", 12, "bold"))
@@ -432,6 +433,7 @@ class Main(ttk.Frame):
         # Always visible while recording is on: the person being recorded should know.
         self.record_label = ttk.Label(self, text="", foreground="#a60", wraplength=760)
         self.record_label.pack(anchor="w", pady=(0, 8))
+        self.requests_label = ttk.Label(self, text="", wraplength=760)   # shown when he asked
         ttk.Label(self, text="Limited for today (resets at midnight)").pack(anchor="w")
         self.limited_box = tk.Listbox(self, height=4)
         self.limited_box.pack(fill="x", pady=(0, 8))
@@ -506,6 +508,12 @@ class Main(ttk.Frame):
             self.perm_shown = False
         self.dist_label.config(text="Today: " + distraction_line(distraction_day(st)))
         self.record_label.config(text=self.record_line(cfg))
+        asked = [self.request_line(r) for r in st["requests"] if r["status"] != "cancelled"]
+        self.requests_label.config(text="\n".join(asked[-4:]))
+        if asked and not self.requests_label.winfo_manager():
+            self.requests_label.pack(anchor="w", pady=(0, 8), after=self.record_label)
+        elif not asked:
+            self.requests_label.pack_forget()
         self.limited_box.delete(0, "end")
         for it in limited_items(cfg):
             left = seconds_left(it, st)
@@ -545,6 +553,11 @@ class Main(ttk.Frame):
             detail = ("Nothing is blocked and the AI is off. Home rules start by themselves at "
                       "the clock-in time, or press Clock in now when you get home.")
             show = [self.clock_btn]
+        elif m["name"] == "approved":
+            if self.service_ok:
+                self.status.config(text=f"Approved by your parent until {at(m['until'])}",
+                                   foreground="#2a7")
+            detail = "Nothing is blocked until then."
         elif m["name"] == "free":
             left = free_left(st, now)
             if self.service_ok:
@@ -574,6 +587,85 @@ class Main(ttk.Frame):
             elif b not in show and b.winfo_manager():
                 b.pack_forget()
 
+    @staticmethod
+    def request_line(r: dict) -> str:
+        start, end = time.localtime(r["start"]), time.localtime(r["end"])
+        day = "" if start[:3] == time.localtime()[:3] else time.strftime("%a ", start)
+        answer = {"pending": "waiting for your parent's answer", "approved": "approved",
+                  "denied": "your parent said no", "ended": "ended by your parent"}[r["status"]]
+        return (f"Asked for {r['what']}, {day}{time.strftime('%H:%M', start)} to "
+                f"{time.strftime('%H:%M', end)}: {answer}")
+
+    def ask_parent(self):
+        """Ask the parent (on their own Mac) to unblock something from one time to another."""
+        win = tk.Toplevel(self)
+        win.title("Ask your parent")
+        win.transient(self)
+        frm = ttk.Frame(win, padding=16)
+        frm.pack(fill="both", expand=True)
+        for r in load_state()["requests"]:
+            if r["status"] == "pending":
+                row = ttk.Frame(frm)
+                row.pack(fill="x", pady=(0, 6))
+                ttk.Label(row, text=self.request_line(r), wraplength=320).pack(side="left")
+                ttk.Button(row, text="Cancel request", command=lambda i=r["id"], w=row: (
+                    self.op("cancel_request", id=i) and w.destroy())).pack(side="right")
+        ttk.Label(frm, text="What should be unblocked?").pack(anchor="w")
+        everything = tk.BooleanVar(value=False)
+        apps = installed_apps()
+        item = ttk.Combobox(frm, width=46, values=list(apps))
+        ttk.Radiobutton(frm, text="One website or app (type youtube.com, or pick an app):",
+                        variable=everything, value=False,
+                        command=lambda: item.state(["!disabled"])).pack(anchor="w")
+        item.pack(anchor="w", fill="x", padx=(20, 0), pady=2)
+        ttk.Radiobutton(frm, text="Everything", variable=everything, value=True,
+                        command=lambda: item.state(["disabled"])).pack(anchor="w", pady=(0, 8))
+        row = ttk.Frame(frm)
+        row.pack(anchor="w", pady=(0, 8))
+        day = ttk.Combobox(row, width=10, state="readonly", values=["Today", "Tomorrow"])
+        day.set("Today")
+        day.pack(side="left")
+        times = []
+        for text, at in (("from", time.time()), ("to", time.time() + 3600)):
+            ttk.Label(row, text=text).pack(side="left", padx=6)
+            e = ttk.Entry(row, width=6)
+            e.insert(0, time.strftime("%H:%M", time.localtime(at)))
+            e.pack(side="left")
+            times.append(e)
+        ttk.Label(frm, text="What do you need it for?").pack(anchor="w")
+        reason = ttk.Entry(frm, width=48)
+        reason.pack(anchor="w", fill="x")
+        problem = ttk.Label(frm, text="", wraplength=420, foreground="#c0392b")
+        problem.pack(anchor="w", pady=(8, 0))
+
+        def send():
+            hms = [parse_hhmm(e.get()) for e in times]
+            if None in hms:
+                problem.config(text="Use times like 16:00.")
+                return
+            now = time.localtime()
+            ahead = 1 if day.get() == "Tomorrow" else 0
+            start, end = (time.mktime((now.tm_year, now.tm_mon, now.tm_mday + ahead, h, m, 0,
+                                       0, 0, -1)) for h, m in hms)
+            if end <= start:   # e.g. 23:30 to 00:30
+                end += 86400
+            picked = item.get().strip()
+            app = {app_key(n): i for n, i in apps.items()}.get(app_key(picked)) if picked else None
+            try:
+                request("ask_parent", all=everything.get(), start=start, end=end,
+                        reason=reason.get(), **({"app": app["path"]} if app else {"link": picked}))
+            except ServiceError as e:
+                problem.config(text=str(e))
+                return
+            win.destroy()
+            self.say("sys", "Your request was saved and goes to your parent's Mac as soon as it "
+                            "can be reached. You'll get a notification with the answer.")
+        btns = ttk.Frame(frm)
+        btns.pack(fill="x", pady=(12, 0))
+        ttk.Button(btns, text="Send request", command=send).pack(side="right")
+        ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=6)
+        item.focus_set()
+
     def record_line(self, cfg) -> str:
         if not cfg.get("parent_host"):
             return ""
@@ -599,7 +691,8 @@ class Main(ttk.Frame):
             "Sends the apps and websites used on this Mac, and a picture of the browser window "
             f"every {SHOT_EVERY // 60} minutes, to a parent's Mac on the same network. While "
             "it's on, this window says so. If the parent's Mac can't be reached, records wait "
-            f"here for up to {KEEP_DAYS} days.\n\nOn the parent's Mac, open FocusGuard Parent "
+            f"here for up to {KEEP_DAYS} days. It also lets you ask the parent to unblock "
+            "something.\n\nOn the parent's Mac, open FocusGuard Parent "
             "to see its name and pairing code.")).pack(anchor="w", pady=(0, 10))
         ttk.Label(frm, text="Parent's Mac").pack(anchor="w")
         host = ttk.Entry(frm, width=44)

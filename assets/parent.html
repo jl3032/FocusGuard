@@ -53,6 +53,13 @@ dialog img { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto 1
 dialog div { display: flex; gap: 8px; align-items: center; }
 dialog p { margin: 0; flex: 1; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
+#asked { border-color: var(--accent); }
+.ask { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 0;
+  border-top: 1px solid var(--line); }
+h2 + .ask { border-top: 0; padding-top: 0; }
+.ask > div { flex: 1 1 260px; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .ask > div { flex-basis: 100%; } }
+.yes { background: var(--accent); border-color: var(--accent); color: var(--card); }
 code { font: 600 17px ui-monospace, Menlo, monospace; user-select: all; }
 li { margin: 6px 0; }
 </style>
@@ -72,6 +79,9 @@ li { margin: 6px 0; }
     <p class="soft">Both Macs need to be on the same network. Records arrive within a minute or
       two; when this Mac is asleep or away, they arrive later. Keep the code to yourself.</p>
   </details>
+
+  <section id="asked" hidden><h2>Requests to unblock</h2><div id="asklist"></div>
+    <p id="askerror" class="stale" role="alert" hidden></p></section>
 
   <nav aria-label="Day">
     <button id="prev" aria-label="Previous day">‹</button>
@@ -100,7 +110,7 @@ li { margin: 6px 0; }
 <script>
 const $ = id => document.getElementById(id);
 const KINDS = {blocked: "Blocked", unlocked: "Unlocked by the AI", revoked: "Unlock taken back",
-  distracted: "Distracted", rules: "Rules changed", task: "Task started", warning: "Check this"};
+  distracted: "Distracted", rules: "Rules changed", task: "Task started", request: "Request answered", warning: "Check this"};
 const ALERTS = ["distracted", "revoked", "warning"];
 let today = "", day = "", shots = [], shown = 0, lastData = "";
 
@@ -110,6 +120,48 @@ function el(tag, text, cls) {
   if (text !== undefined) e.textContent = text;
   if (cls) e.className = cls;
   return e;
+}
+const ANSWERS = {approved: "Approved", denied: "Denied", ended: "Ended by you", over: "Approved, now over",
+  cancelled: "Cancelled by your child", expired: "Expired without an answer"};
+let lastAsked = "";
+function when(r) {
+  const s = new Date(r.start * 1000), far = s.toDateString() !== new Date().toDateString();
+  return (far ? s.toLocaleDateString([], {weekday: "long"}) + " " : "") + clock(r.start) + " to " + clock(r.end)
+    + " (" + span(r.end - r.start) + ")";
+}
+function showRequests(list) {
+  const waiting = list.filter(r => r.status === "pending").length;
+  document.title = (waiting ? `(${waiting}) ` : "") + "FocusGuard Parent";
+  const text = JSON.stringify(list);
+  if (text === lastAsked) return;   // don't redraw buttons under the pointer
+  lastAsked = text;
+  $("asked").hidden = !list.length;
+  $("asklist").replaceChildren(...list.map(r => {
+    const row = el("div", undefined, "ask"), info = el("div");
+    info.append(el("div", r.what === "Everything" ? "Unblock everything" : r.what, "kind"),
+                el("div", when(r)), el("div", r.reason, "soft"));
+    row.append(info);
+    const button = (label, status, cls) => {
+      const b = el("button", label, cls);
+      b.onclick = () => answer(r.id, status, row);
+      row.append(b);
+    };
+    if (r.status === "pending") { button("Deny", "denied"); button("Approve", "approved", "yes"); }
+    else {
+      const late = !r.delivered && ["approved", "denied", "ended"].includes(r.status);
+      row.append(el("span", ANSWERS[r.status] + (late ? ", waiting to reach your child's Mac" : ""), "soft"));
+      if (r.status === "approved") button("End it", "ended");
+    }
+    return row;
+  }));
+}
+async function answer(id, status, row) {
+  row.querySelectorAll("button").forEach(b => b.disabled = true);
+  const r = await fetch("/api/answer", {method: "POST", body: JSON.stringify({id, status})}).catch(() => null);
+  $("askerror").hidden = !!(r && r.ok);
+  $("askerror").textContent = "That didn't go through. The request may have been cancelled or expired.";
+  lastAsked = "";
+  refresh();
 }
 const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 function span(s) {
@@ -147,6 +199,7 @@ async function status() {
     if (first || (follow && day !== today)) day = today;
     $("name").textContent = s.name;
     $("code").textContent = s.code;
+    showRequests(s.requests);
     if (first && !s.seen) $("pair").open = true;
     const late = s.seen && Date.now() / 1000 - s.seen > 600;
     $("seen").textContent = !s.seen ? "Not paired yet"
@@ -222,7 +275,7 @@ $("big").onkeydown = e => {
 };
 async function refresh() { if (await status()) await load().catch(() => {}); }
 refresh();
-setInterval(refresh, 30000);
+setInterval(refresh, 10000);
 </script>
 </body>
 </html>

@@ -105,7 +105,13 @@ DEFAULT_STATE = {
     # Per day: how many times he was caught on something distracting, and how long he'd
     # been on it in all: {"2026-12-18": {"times": 3, "seconds": 140}}. Last 60 days kept.
     "distraction_days": {},
+    # What he asked the parent to unblock, and the parent's answer: [{"id", "what" (shown to
+    # the parent), "all", "links", "apps", "start", "end", "reason",
+    # "status": pending / approved / denied / ended / cancelled}]. Gone once "end" passes.
+    "requests": [],
 }
+REQUEST_MAX_OPEN = 3          # unanswered requests at a time
+REQUEST_MAX_HOURS = 12
 DISTRACTION_DAYS_KEPT = 60
 
 
@@ -152,6 +158,7 @@ def _prune(st: dict) -> dict:
         st["free_since"] = st["free_until"] = 0
     if st.get("free_day") != today() and not st.get("free_until"):
         st.update(free_day=today(), free_used=0)
+    st["requests"] = [r for r in st["requests"] if r["end"] > now]
     days = st.get("distraction_days") or {}
     if len(days) > DISTRACTION_DAYS_KEPT:
         st["distraction_days"] = {d: days[d] for d in sorted(days)[-DISTRACTION_DAYS_KEPT:]}
@@ -205,6 +212,13 @@ def today() -> str:
     return time.strftime("%Y-%m-%d")
 
 
+def approved_now(st: dict, now: float = None) -> list:
+    """Requests the parent approved whose time frame is running."""
+    now = now or time.time()
+    return [r for r in st.get("requests", [])
+            if r["status"] == "approved" and r["start"] <= now < r["end"]]
+
+
 def parse_hhmm(text: str):
     """'16:00' / '4:30' -> (16, 0), or None."""
     try:
@@ -224,7 +238,8 @@ def clock_in_at(cfg: dict, when: float = None) -> float:
 def mode(cfg: dict, st: dict, now: float = None) -> dict:
     """Which rules apply right now:
     paused (admin pause) / school (before clock-in: nothing blocked, AI off; not during the
-    holiday) / free (free time: nothing blocked) / home (the normal blocking, maybe with a task)."""
+    holiday) / approved (the parent said yes to unblocking everything for a time frame) /
+    free (free time: nothing blocked) / home (the normal blocking, maybe with a task)."""
     now = now or time.time()
     if st.get("paused_until", 0) > now:
         return {"name": "paused", "until": st["paused_until"]}
@@ -232,6 +247,9 @@ def mode(cfg: dict, st: dict, now: float = None) -> dict:
     holiday = time.strftime("%Y-%m-%d", time.localtime(now)) < HOLIDAY_UNTIL
     if not holiday and now < start and st.get("clocked_in_day") != today():
         return {"name": "school", "until": start}
+    everything = [r["end"] for r in approved_now(st, now) if r["all"]]
+    if everything:
+        return {"name": "approved", "until": max(everything)}
     if st.get("free_until", 0) > now:
         return {"name": "free", "until": st["free_until"]}
     task = st.get("task")

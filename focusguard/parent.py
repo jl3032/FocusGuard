@@ -96,6 +96,9 @@ class Store:
                 id integer primary key, batch text, pos integer, type text, day text,
                 start real, end real, data text, unique (batch, pos));
             create index if not exists by_day on entries (day, start);
+            create table if not exists requests (
+                id text primary key, what text, reason text, start real, end real,
+                status text, asked real, delivered integer default 0);
             create table if not exists info (name text primary key, value text);""")
 
     def set_info(self, **values):
@@ -124,6 +127,52 @@ class Store:
                     "insert into entries (batch, pos, type, day, start, end, data) "
                     "values (?, ?, ?, ?, ?, ?, ?)",
                     (batch, pos, e["t"], day, e["start"], e["end"], json.dumps(e)))
+
+    def sync_requests(self, asked: list) -> tuple:
+        """Take in what the child's Mac says he asked for. Returns (answers, new requests).
+        Only the parent's page can approve: the child's side can only ask or cancel."""
+        answers, new = {}, []
+        with self.lock, self.db:
+            for r in asked[:50]:
+                r = clean_request(r)
+                if not r:
+                    continue
+                row = self.db.execute("select status from requests where id=?", (r["id"],)).fetchone()
+                if not row:
+                    if r["status"] != "pending":
+                        continue
+                    self.db.execute("insert into requests (id, what, reason, start, end, status, asked)"
+                                    " values (?, ?, ?, ?, ?, 'pending', ?)",
+                                    (r["id"], r["what"], r["reason"], r["start"], r["end"], time.time()))
+                    new.append(r)
+                elif row[0] == "pending" and r["status"] == "cancelled":
+                    self.db.execute("update requests set status='cancelled' where id=?", (r["id"],))
+                elif row[0] in ("approved", "denied", "ended"):
+                    answers[r["id"]] = row[0]
+                    if r["status"] == row[0]:   # his Mac has it
+                        self.db.execute("update requests set delivered=1 where id=?", (r["id"],))
+        return answers, new
+
+    def requests(self) -> list:
+        """Open requests first (oldest on top), then the last few that were answered."""
+        cols = "id what reason start end status delivered".split()
+        now = time.time()
+        with self.lock:
+            rows = [dict(zip(cols, r)) for r in self.db.execute(
+                f"select {', '.join(cols)} from requests where end>? order by asked", (now - 86400,))]
+        for r in rows:
+            if r["end"] <= now:
+                r["status"] = {"pending": "expired", "approved": "over"}.get(r["status"], r["status"])
+        live = [r for r in rows if r["status"] in ("pending", "approved")]
+        live.sort(key=lambda r: r["status"] != "pending")
+        return live + [r for r in rows if r not in live][::-1][:5]
+
+    def answer(self, rid: str, status: str) -> bool:
+        before = {"approved": "pending", "denied": "pending", "ended": "approved"}.get(status)
+        with self.lock, self.db:
+            return self.db.execute(
+                "update requests set status=?, delivered=0 where id=? and status=? and end>?",
+                (status, rid, before, time.time())).rowcount == 1
 
     def rows(self, where: str, args: tuple) -> list:
         with self.lock:
@@ -173,6 +222,7 @@ class Store:
                 self.db.execute("delete from entries where id=?", (rid,))
         with self.lock, self.db:
             self.db.execute("delete from entries where start<?", (now - KEEP_DAYS * 86400,))
+            self.db.execute("delete from requests where end<?", (now - KEEP_DAYS * 86400,))
 
 
 def clean_entry(e):
@@ -205,6 +255,30 @@ def clean_entry(e):
     if not at or not jpeg.startswith(b"\xff\xd8\xff"):
         return None
     return {**out, "start": at, "end": at, "jpeg": jpeg}
+
+
+def clean_request(r):
+    if not isinstance(r, dict) or not re.fullmatch(r"[0-9a-f]{10}", str(r.get("id"))):
+        return None
+    start, end = r.get("start"), r.get("end")
+    if not all(isinstance(t, (int, float)) and math.isfinite(t) and 0 < t < time.time() + 7 * 86400
+               for t in (start, end)) or end <= time.time():
+        return None
+    return {"id": r["id"], "start": float(start), "end": float(end),
+            "status": str(r.get("status")), "what": str(r.get("what") or "")[:320],
+            "reason": str(r.get("reason") or "")[:300]}
+
+
+def tell_parent(r: dict):
+    """A notification on this Mac. The text is passed as an argument, never as script."""
+    if os.environ.get("FOCUSGUARD_TEST") == "1":
+        return
+    clock = [time.strftime("%H:%M", time.localtime(r[k])) for k in ("start", "end")]
+    subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
+                    "display notification (item 1 of argv) with title (item 2 of argv)",
+                    "-e", "end run",
+                    f"{r['what']}, {clock[0]} to {clock[1]}: {r['reason']}. Open FocusGuard "
+                    "Parent to answer.", "Request to unblock"], capture_output=True, timeout=10)
 
 
 def save_shot(jpeg: bytes, at: float, site: str) -> str:
@@ -301,6 +375,11 @@ class ReceiveHandler(Handler):
             return self.answer_json({"proof": proof(srv.code, "parent", srv.cert, nonce)})
         if self.path == "/status":
             srv.store.set_info(seen=time.time(), version=str(data.get("version", ""))[:40])
+            asked = data.get("requests")
+            answers, new = srv.store.sync_requests(asked if isinstance(asked, list) else [])
+            for r in new:
+                threading.Thread(target=tell_parent, args=(r,), daemon=True).start()
+            return self.answer_json({"ok": True, "answers": answers})
         elif self.path == "/upload":
             entries = data.get("entries")
             srv.store.add(str(data.get("id", ""))[:80], entries if isinstance(entries, list) else [])
@@ -341,7 +420,7 @@ class ViewHandler(Handler):
         if url.path == "/api/status":
             info = store.info()
             return self.answer_json({"seen": info.get("seen", 0), "version": info.get("version", ""),
-                                     "name": computer_name(), "folder": str(SHOTS),
+                                     "requests": store.requests(), "name": computer_name(), "folder": str(SHOTS),
                                      "keep_shot_days": KEEP_SHOT_DAYS, "keep_days": KEEP_DAYS,
                                      "code": "-".join(re.findall("....", self.server.code)),
                                      "today": time.strftime("%Y-%m-%d")})
@@ -361,6 +440,16 @@ class ViewHandler(Handler):
             SHOTS.mkdir(parents=True, exist_ok=True)
             subprocess.run(["/usr/bin/open", str(SHOTS)])
             return self.answer_json({"ok": True})
+        if self.path == "/api/answer":
+            try:
+                size = int(self.headers.get("Content-Length", ""))
+                data = json.loads(self.rfile.read(size)) if 0 < size < 1000 else None
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                return self.refuse(400)
+            ok = self.server.store.answer(str(data.get("id")), str(data.get("status")))
+            return self.answer_json({"ok": ok}, 200 if ok else 409)
         self.refuse(404)
 
 

@@ -18,7 +18,7 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 
 from . import ai
-from .common import (app_key, find_item, today, free_left, host_of, limited_items, load_config,
+from .common import (app_key, approved_now, find_item, today, free_left, host_of, limited_items, load_config,
                      load_state, log, match_site, mode, seconds_left, task_allows, update_state,
                      usage_key)
 from .macos import (BROWSERS, UNMONITORABLE_BROWSERS, FrontApp, always_allowed,
@@ -61,6 +61,7 @@ class Daemon:
         self.warned = set()                 # (day, usage key, threshold)
         self.mode = None                    # last rules in force (to announce changes)
         self.task_seen = None               # last task period (to announce its end)
+        self.approved_seen = {}             # id -> approved request running (to announce it)
         self.actions = []
         self.want_titles = set()            # apps whose window title we want next time
         self.want_screen = False            # ask the helper for a screenshot next time
@@ -81,6 +82,7 @@ class Daemon:
         "tab_denied": bool, "title": str, "no_agent": bool}. Returns actions to carry out."""
         self.actions = []
         self.task = None
+        self.open_now = []   # what's never blocked now: the task, and what the parent approved
         self.ref = None      # (app, window id, tab id) of the selected tab being handled
         self.obs, self.want_screen = obs, False
         try:
@@ -99,10 +101,13 @@ class Daemon:
         st = load_state()
         m = mode(cfg, st, now)
         self.announce(m)
+        items = [r for r in approved_now(st, now) if not r["all"]]
+        self.announce_approved(items)
         if m["name"] != "home":
             return   # school / free time / paused: nothing blocked, no AI, limited time not counted
         self.collect_ai_results(cfg)
         self.task = m["task"]
+        self.open_now = ([self.task] if self.task else []) + items
         if obs.get("tabs") is not None:
             self.check_other_tabs(obs, cfg, st)
 
@@ -115,8 +120,8 @@ class Daemon:
         if name in PYTHON_NAMES and self.trusted_gui(front.pid):
             return
 
-        if self.task and self.task_app(front):
-            return   # one of the task period's apps: never blocked
+        if self.open_app(front):
+            return   # one of the task's apps, or one the parent approved: never blocked
         if name in UNMONITORABLE_BROWSERS:
             self.block_app(front, f"{name} can't be monitored; use Safari or Chrome")
             return
@@ -140,6 +145,19 @@ class Daemon:
         if name in BROWSERS:
             self.handle_browser(front, obs, cfg, st)
 
+    def announce_approved(self, items: list):
+        """Say when an app or site the parent approved opens up, and when its time is over."""
+        now = {r["id"]: r for r in items}
+        for rid, r in now.items():
+            if rid not in self.approved_seen:
+                until = time.strftime("%H:%M", time.localtime(r["end"]))
+                self.notify("FocusGuard", f"{r['what']} is open until {until}: your parent "
+                                          "approved it.")
+        for rid, r in self.approved_seen.items():
+            if rid not in now:
+                self.notify("FocusGuard", f"Your approved time for {r['what']} is over.")
+        self.approved_seen = now
+
     def announce(self, m: dict):
         """Tell the user when the rules change (clock-in time, end of free time, etc.)."""
         task = m.get("task")
@@ -159,11 +177,13 @@ class Daemon:
         msg = {"home": {"school": "Clocked in. Home rules are on.",
                         "free": f"Free time is off. Blocking is back on ({left} min of free "
                                 "time left today).",
+                        "approved": "The time your parent approved is over. Blocking is back on.",
                         "paused": "The pause is over. Blocking is back on."}.get(
                             before, "Home rules are on."),
                "school": f"School time: nothing is blocked until {until}.",
                "free": f"Free time: nothing is blocked until {until}. Pause it in FocusGuard "
                        "to save the rest for later.",
+               "approved": f"Your parent approved this: nothing is blocked until {until}.",
                "paused": f"Blocking is paused until {until}."}[m["name"]]
         self.notify("FocusGuard", msg)
         self.event("rules", msg)
@@ -192,8 +212,12 @@ class Daemon:
                 return n         # typed in by hand: only the name is known
         return None
 
-    def task_app(self, front: FrontApp) -> bool:
-        return any(self.same_app(front, a) for a in self.task.get("apps", []))
+    def open_app(self, front: FrontApp) -> bool:
+        return any(self.same_app(front, a) for o in self.open_now for a in o.get("apps", []))
+
+    def open_url(self, url: str) -> bool:
+        """One of the task's links, or one the parent approved: never blocked or judged."""
+        return any(task_allows(o, url) for o in self.open_now)
 
     # ------------------------------------------------------------ browsers
     def handle_browser(self, front: FrontApp, obs: dict, cfg: dict, st: dict):
@@ -227,8 +251,8 @@ class Daemon:
         ref = obs.get("tab_ref")
         self.ref = (app, str(ref[0]), str(ref[1])) if isinstance(ref, list) and len(ref) == 2 else None
 
-        if task_allows(self.task, url):
-            return   # one of the task period's links: never blocked or judged
+        if self.open_url(url):
+            return
         penalty = find_item(st["penalties"], "site", host)
         grant = find_item(st["grants"], "site", host)
         # An unlock the AI gave after the block (an appeal: "that was a TED talk") wins.
@@ -367,7 +391,7 @@ class Daemon:
 
     def check_other_tab(self, app, ref, url, title, cfg, st):
         host = host_of(url)
-        if not host or host in ("localhost", "127.0.0.1") or task_allows(self.task, url):
+        if not host or host in ("localhost", "127.0.0.1") or self.open_url(url):
             return
         penalty = find_item(st["penalties"], "site", host)
         grant = find_item(st["grants"], "site", host)

@@ -25,6 +25,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 from . import ai, auth, updater
 from .common import (AGENT_LABEL, AGENT_PLIST, DAYS, FREE_MINUTES, GUI_SCRIPT,
+                     REQUEST_MAX_HOURS, REQUEST_MAX_OPEN,
                      SOCKET_PATH, free_left,
                      TASK_MAX_LINKS, TASK_MAX_MINUTES, find_item, limited_items, load_config,
                      load_state, log, mode, new_id, normalize_domain, parse_hhmm, save_config,
@@ -60,7 +61,7 @@ class RootService:
         self.lock = threading.Lock()           # guards the policy engine
         self.chat_lock = threading.Lock()
         self.update_lock = threading.Lock()
-        self.recorder = Recorder()             # activity for the parent's Mac, if paired
+        self.recorder = Recorder(self.request_answered)   # talks to the parent's Mac, if paired
         self.policy = Daemon(trusted_gui=self.is_gui_pid, event=self.recorder.event)
         self.chat = []                         # the unblock conversation lives here, not in the GUI
         self.chat_asks = 0                     # questions in a row the AI has asked
@@ -169,6 +170,16 @@ class RootService:
         if op in ("clock_in", "free_start", "free_stop", "task_start",
                   "task_end", "set_schedule"):
             return self.schedule_op(op, req, cfg)
+        if op == "ask_parent":
+            return self.ask_parent(req)
+        if op == "cancel_request":
+            def cancel(s):
+                for r in s["requests"]:
+                    if r["id"] == req.get("id") and r["status"] == "pending":
+                        r["status"] = "cancelled"
+            update_state(cancel)
+            self.recorder.wake.set()
+            return {"ok": True}
         if op == "warm":
             threading.Thread(target=ai.warm_up, daemon=True).start()
             return {"ok": True}
@@ -178,6 +189,56 @@ class RootService:
             with self.update_lock:
                 return {"message": updater.check_and_apply()}
         return {"error": "Unknown request."}
+
+    # ------------------------------------------------------------ asking the parent
+    def ask_parent(self, req: dict) -> dict:
+        """He asks the parent to unblock everything, or one site or app, from one time to
+        another. Nothing changes until the parent approves it on their own Mac."""
+        if not self.recorder.on():
+            return {"error": "This Mac isn't connected to a parent's Mac yet. An administrator "
+                             "can set that up under Parent view."}
+        now = time.time()
+        try:
+            start, end = max(now, float(req["start"])), float(req["end"])
+        except (KeyError, TypeError, ValueError):
+            return {"error": "Pick a start and an end time."}
+        if not (end - start >= 60 and start < now + 2 * 86400):
+            return {"error": "The end time has to be later than the start time (and than now)."}
+        if end - start > REQUEST_MAX_HOURS * 3600:
+            return {"error": f"Ask for {REQUEST_MAX_HOURS} hours at most."}
+        reason = " ".join(str(req.get("reason", "")).split())[:300]
+        if not reason:
+            return {"error": "Say what you need it for."}
+        everything, links, apps = bool(req.get("all")), [], []
+        if everything:
+            what = "Everything"
+        elif req.get("app"):
+            app = app_info(str(req["app"]))
+            if not app:
+                return {"error": "That app couldn't be found. Pick it from the list."}
+            apps, what = [app], f"{app['name']} (app)"
+        else:
+            link = expand_link(str(req.get("link", "")).strip()[:300])
+            if "." not in normalize_domain(link):
+                return {"error": "Type a website address, e.g. youtube.com, or pick an app."}
+            links, what = [link], link
+        if sum(r["status"] == "pending" for r in load_state()["requests"]) >= REQUEST_MAX_OPEN:
+            return {"error": f"You already have {REQUEST_MAX_OPEN} requests waiting for an answer."}
+        update_state(lambda s: s["requests"].append(
+            {"id": new_id(), "what": what, "all": everything, "links": links, "apps": apps,
+             "start": start, "end": end, "reason": reason, "status": "pending"}))
+        log(f"asked the parent to unblock {what}: {reason}")
+        self.recorder.wake.set()   # send it now
+        return {"ok": True}
+
+    def request_answered(self, r: dict):
+        clock = [time.strftime("%H:%M", time.localtime(r[k])) for k in ("start", "end")]
+        text = {"approved": f"Your parent approved {r['what']} from {clock[0]} to {clock[1]}.",
+                "denied": f"Your parent said no to {r['what']}.",
+                "ended": f"Your parent ended the time for {r['what']}."}[r["status"]]
+        self.recorder.event("request", text.replace("Your parent", "You"))
+        if not TESTING:
+            notify("FocusGuard", text, prefix=user_prefix(load_config()))
 
     # ------------------------------------------------------------ schedule
     def schedule_op(self, op: str, req: dict, cfg: dict) -> dict:
